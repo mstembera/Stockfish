@@ -141,7 +141,7 @@ using PieceToHistory = AtomicStats<i16, 30000, PIECE_NB, SQUARE_NB>;
 // PieceToHistory instead of ButterflyBoards.
 using ContinuationHistory = MultiArray<PieceToHistory, PIECE_NB, SQUARE_NB>;
 
-// PawnHistory is addressed by the pawn structure and a move's [piece][to]
+// PawnHistory is addressed by the pawn structure, enemy king flank and a move's [piece][to]
 using PawnHistory = DynStats<AtomicStats<i16, 8192, PIECE_NB, SQUARE_NB>, PAWN_HISTORY_BASE_SIZE>;
 
 // Correction histories record differences between the static evaluation of
@@ -216,11 +216,11 @@ struct SharedHistories {
 
     usize get_size() const { return sizeMinus1 + 1; }
 
-    auto& pawn_entry(const Position& pos) {
-        return pawnHistory[pos.pawn_key() >> 1 & pawnHistSizeMinus1];
+    auto& pawn_entry(const Position& pos, Color us) {
+        return pawnHistory[pawn_history_index(pos, us)];
     }
-    const auto& pawn_entry(const Position& pos) const {
-        return pawnHistory[pos.pawn_key() >> 1 & pawnHistSizeMinus1];
+    const auto& pawn_entry(const Position& pos, Color us) const {
+        return pawnHistory[pawn_history_index(pos, us)];
     }
 
     auto& pawn_correction_entry(const Position& pos) {
@@ -252,6 +252,12 @@ struct SharedHistories {
 
 
    private:
+    usize pawn_history_index(const Position& pos, Color us) const {
+        constexpr Bitboard kingSide = FileEBB | FileFBB | FileGBB | FileHBB;
+        const Key flankBit = (pos.pieces(~us, KING) & kingSide) != 0;
+        return ((pos.pawn_key() >> 1) ^ flankBit) & pawnHistSizeMinus1;
+    }
+
     usize sizeMinus1, pawnHistSizeMinus1;
 };
 

@@ -205,7 +205,7 @@ ExtMove* MovePicker::generate_and_score() {
     MoveList<Type> ml(pos);  // move generation
 
     const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
-    const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos) : nullptr;
+    const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos, us) : nullptr;
     const auto* ch0      = Type != CAPTURES ? continuationHistory[0] : nullptr;
     const auto* ch1      = Type == QUIETS ? continuationHistory[1] : nullptr;
     const auto* ch2      = Type == QUIETS ? continuationHistory[2] : nullptr;

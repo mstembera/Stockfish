@@ -993,7 +993,7 @@ Value Search::Worker::search(
         mainHistory[~us][((ss - 1)->currentMove).raw()] << evalDiff * 10;
         if (!ttHit && type_of(pos.piece_on(prevSq)) != PAWN
             && ((ss - 1)->currentMove).type_of() != PROMOTION)
-            sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
+            sharedHistory.pawn_entry(pos, ~us)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
     }
 
 
@@ -1215,7 +1215,7 @@ moves_loop:  // When in check, search starts here
             {
                 int history = (961 * (*contHist[0])[movedPiece][move.to_sq()]
                                + 923 * (*contHist[1])[movedPiece][move.to_sq()]
-                               + 1012 * sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()])
+                               + 1012 * sharedHistory.pawn_entry(pos, us)[movedPiece][move.to_sq()])
                             / 1024;
 
                 // Continuation history based pruning
@@ -1616,7 +1616,8 @@ moves_loop:  // When in check, search starts here
         mainHistory[~us][((ss - 1)->currentMove).raw()] << scaledBonus * 212 / 32768;
 
         if (type_of(pos.piece_on(prevSq)) != PAWN && ((ss - 1)->currentMove).type_of() != PROMOTION)
-            sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 329 / 8192;
+            sharedHistory.pawn_entry(pos, ~us)[pos.piece_on(prevSq)][prevSq]
+              << scaledBonus * 329 / 8192;
     }
 
     // Bonus for the prior capture that caused the fail low
@@ -2066,7 +2067,7 @@ void update_quiet_histories(
 
     update_continuation_histories(ss, pos.moved_piece(move), move.to_sq(), bonus * 795 / 1024);
 
-    workerThread.sharedHistory.pawn_entry(pos)[pos.moved_piece(move)][move.to_sq()]
+    workerThread.sharedHistory.pawn_entry(pos, us)[pos.moved_piece(move)][move.to_sq()]
       << bonus * (bonus > -5 ? 1056 : 423) / 1024;
 }
 }
