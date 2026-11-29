@@ -712,7 +712,7 @@ void Search::Worker::clear() {
                     for (auto& h : to)
                         h.fill(-553);
 
-    ttMoveHistory = -40;
+    ttMoveHistory.fill(-40);
 
     for (auto& to : continuationCorrectionHistory)
         for (auto& h : to)
@@ -1134,6 +1134,7 @@ moves_loop:  // When in check, search starts here
 
     value = bestValue;
 
+    const bool ttDeepEnough = ttData.depth >= depth;
     int moveCount = 0;
 
     // Step 14. Loop through all legal moves until no moves remain
@@ -1275,7 +1276,7 @@ moves_loop:  // When in check, search starts here
             {
                 int corrValAdj   = std::abs(correctionValue) / 201447;
                 int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
-                                 - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
+                                 - 383 * ttMoveHistory[ttDeepEnough] / 32768 - (ss->ply > rootDepth) * 37;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
                                  - (ss->ply > rootDepth) * 42;
 
@@ -1293,7 +1294,7 @@ moves_loop:  // When in check, search starts here
             // subtree by returning a softbound.
             else if (value >= beta && !is_decisive(value))
             {
-                ttMoveHistory << -396 - 102 * depth;
+                ttMoveHistory[ttDeepEnough] << -396 - 102 * depth;
 
                 if (!ss->inCheck && value > ss->staticEval)
                 {
@@ -1590,8 +1591,8 @@ moves_loop:  // When in check, search starts here
     {
         update_all_stats(pos, ss, *this, bestMove, prevSq, quietsSearched, capturesSearched, depth,
                          ttData.move);
-        if (!PvNode)
-            ttMoveHistory << (bestMove == ttData.move ? 948 : -786);
+        if (!PvNode && ttData.move)
+            ttMoveHistory[ttDeepEnough] << (bestMove == ttData.move ? 948 : -786);
     }
 
     // Bonus for the prior quiet move that caused the fail low
