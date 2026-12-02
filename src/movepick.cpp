@@ -320,7 +320,7 @@ dispatch:
             [[fallthrough]];
 
         case GOOD_QUIET :
-            while (cur < endCur && cur->value > -14500)
+            while (cur < endCur && cur->value > -18000)
                 if (Move move = *cur++; move != ttMove)
                     return move;
         }
