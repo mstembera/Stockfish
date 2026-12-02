@@ -278,7 +278,6 @@ Move MovePicker::select(Pred filter) {
 // picking the move with the highest score from a list of generated moves.
 Move MovePicker::next_move() {
 
-    constexpr int goodQuietThreshold = -14000;
 dispatch:
     switch (stage)
     {
@@ -288,7 +287,7 @@ dispatch:
         return ttMove;
 
     case INIT_FIRST_STAGE :
-        cur = endBadMoves = moves;
+        cur = endBadCaptures = moves;
 
         if (first_stage == EVASION)
             endCur = generate_and_score<EVASIONS>();
@@ -304,17 +303,15 @@ dispatch:
         if (Move move = select([&]() {
                 if (pos.see_ge(*cur, -cur->value / 18))
                     return true;
-                *endBadMoves++ = *cur;
+                *endBadCaptures++ = *cur;
                 return false;
             }))
             return move;
 
-        endBadCaptures = endBadMoves;
-
         if (!skipQuiets)
         {
             // initialize quiet moves
-            cur    = endBadMoves;
+            cur    = endBadCaptures;
             endCur = generate_and_score<QUIETS>();
 
             partial_insertion_sort(cur, endCur, -3560 * depth);
@@ -323,23 +320,21 @@ dispatch:
             [[fallthrough]];
 
         case GOOD_QUIET :
-            if (Move move = select([&]() {
-                    if (cur->value > goodQuietThreshold)
-                        return true;
-                    *endBadMoves++ = *cur;
-                    return false;
-                }))
-                return move;
+            while (cur < endCur && cur->value > -14500)
+                if (Move move = *cur++; move != ttMove)
+                    return move;
         }
 
-        // Prepare the pointers to loop over the bad captures
-        cur    = moves;
-        endCur = endBadMoves;
-
-        stage = BAD_MOVES;
+        // Leave cur at the first deferred quiet while emitting bad captures.
+        curBadCapture = moves;
+        stage         = BAD_MOVES;
         [[fallthrough]];
 
     case BAD_MOVES :
+        if (curBadCapture < endBadCaptures)
+            return *curBadCapture++;
+        [[fallthrough]];
+
     case QSEARCH :
     case EVASION :
         return select([]() { return true; });
@@ -356,7 +351,7 @@ dispatch:
 void MovePicker::skip_quiet_moves() {
     skipQuiets = true;
     if (stage == BAD_MOVES || stage == GOOD_QUIET)
-        endCur = endBadMoves = endBadCaptures;  // discards current-stage and bad quiet moves
+        cur = endCur;  // discard the remaining quiets
 }
 
 }  // namespace Stockfish
