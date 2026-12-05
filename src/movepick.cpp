@@ -18,6 +18,7 @@
 
 #include "movepick.h"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 
@@ -314,13 +315,15 @@ dispatch:
             cur    = endBadCaptures;
             endCur = generate_and_score<QUIETS>();
 
-            partial_insertion_sort(cur, endCur, -3560 * depth);
+            goodQuietThreshold = -3560 * depth;
+            partial_insertion_sort(cur, endCur, goodQuietThreshold);
+            goodQuietThreshold = std::max(goodQuietThreshold, -14000);
 
             stage = GOOD_QUIET;
             [[fallthrough]];
 
         case GOOD_QUIET :
-            while (cur < endCur && cur->value > -18000)
+            while (cur < endCur && cur->value >= goodQuietThreshold)
                 if (Move move = *cur++; move != ttMove)
                     return move;
         }

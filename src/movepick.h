@@ -71,6 +71,7 @@ class MovePicker {
     Stages                       stage;
     Stages                       first_stage;
     int                          threshold;
+    int                          goodQuietThreshold;
     Depth                        depth;
     int                          ply;
     bool                         skipQuiets = false;
