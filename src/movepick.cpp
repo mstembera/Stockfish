@@ -279,6 +279,8 @@ Move MovePicker::select(Pred filter) {
 // picking the move with the highest score from a list of generated moves.
 Move MovePicker::next_move() {
 
+    constexpr auto quietSortLimit = [](Depth d) -> int { return -3560 * d; };
+
 dispatch:
     switch (stage)
     {
@@ -315,14 +317,13 @@ dispatch:
             cur    = endBadCaptures;
             endCur = generate_and_score<QUIETS>();
 
-            goodQuietThreshold = -3560 * depth;
-            partial_insertion_sort(cur, endCur, goodQuietThreshold);
-            goodQuietThreshold = std::max(goodQuietThreshold, -14000);
+            partial_insertion_sort(cur, endCur, quietSortLimit(depth));
 
             stage = GOOD_QUIET;
             [[fallthrough]];
 
         case GOOD_QUIET :
+            const int goodQuietThreshold = std::max(quietSortLimit(depth), -14000);
             while (cur < endCur && cur->value >= goodQuietThreshold)
                 if (Move move = *cur++; move != ttMove)
                     return move;
