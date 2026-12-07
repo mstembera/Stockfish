@@ -26,6 +26,7 @@
 #include <sstream>
 
 #include "misc.h"
+#include "movegen.h"
 #include "nnue/network.h"
 #include "nnue/nnue_misc.h"
 #include "position.h"
@@ -35,13 +36,22 @@
 
 namespace Stockfish {
 
-// Applies material and rule50 scaling to the raw NNUE eval
-static Value scale_evaluation(Value nnue, const Position& pos) {
+static Value mobility_adjustment(const Position& pos) {
+    constexpr int MobilityLimit   = 8;
+    constexpr int MobilityPenalty = 4;  // Quadratic weight in eighths of an internal unit.
+
+    const int missing = MobilityLimit - count_legal_moves(pos, MobilityLimit);
+    return -((MobilityPenalty * missing * missing + 4) / 8);
+}
+
+// Applies material scaling, mobility, and rule50 damping to the raw NNUE eval
+static Value scale_evaluation(Value nnue, const Position& pos, Value mobility) {
     int v = nnue;
 
     // Scale the evaluation by total material
     int material = 521 * pos.count<PAWN>() + pos.non_pawn_material();
     v += i64(material) * v / 90649;
+    v += mobility;
 
     // Damp down the evaluation linearly when shuffling
     v -= v * pos.rule50_count() / 189;
@@ -59,7 +69,7 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
 
     assert(!pos.checkers());
     Value nnue = network.evaluate(pos, accumulators, caches);
-    return scale_evaluation(nnue, pos);
+    return scale_evaluation(nnue, pos, mobility_adjustment(pos));
 }
 
 // Like evaluate(), but instead of returning a value, it returns
@@ -80,10 +90,12 @@ std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network) {
 
     ss << std::showpoint << std::showpos << std::fixed << std::setprecision(2) << std::setw(15);
 
-    Value nnue = network.evaluate(pos, *accumulators, *caches);
-    Value s_v  = scale_evaluation(nnue, pos);  // requires stm perspective
+    Value nnue     = network.evaluate(pos, *accumulators, *caches);
+    Value mobility = mobility_adjustment(pos);
+    Value s_v      = scale_evaluation(nnue, pos, mobility);  // requires stm perspective
 
     ss << "NNUE evaluation          " << nnue << " (side to move, internal units)\n";
+    ss << "Mobility adjustment      " << mobility << " (side to move, internal units)\n";
 
     nnue = pos.side_to_move() == WHITE ? nnue : -nnue;
     s_v  = pos.side_to_move() == WHITE ? s_v : -s_v;

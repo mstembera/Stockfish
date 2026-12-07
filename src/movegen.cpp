@@ -18,6 +18,7 @@
 
 #include "movegen.h"
 
+#include <algorithm>
 #include <cassert>
 #include <initializer_list>
 
@@ -81,10 +82,19 @@ inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
 
 #endif
 
+template<Direction>
+inline int splat_pawn_moves(int remaining, Bitboard to_bb) {
+    return remaining - popcount(to_bb);
+}
+
+inline int splat_moves(int remaining, Square, Bitboard to_bb) {
+    return remaining - popcount(to_bb);
+}
+
 template<GenType Type, Direction D, bool Enemy>
 Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
 
-    constexpr bool          all  = Type == EVASIONS || Type == ALL;
+    constexpr bool          all  = Type == EVASIONS;
     [[maybe_unused]] Square from = to - D;
 
     if constexpr (Type == CAPTURES || all)
@@ -101,10 +111,9 @@ Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
 }
 
 
-template<Color Us, GenType Type>
-Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) {
-
-    static_assert(Type != ALL, "Unsupported type in generate_pawn_moves()");
+// remaining is the move budget when counting, or the write pointer when generating.
+template<Color Us, GenType Type, typename Output>
+Output generate_pawn_moves(const Position& pos, Output remaining, Bitboard target) {
 
     constexpr Color     Them     = ~Us;
     constexpr Bitboard  TRank7BB = (Us == WHITE ? Rank7BB : Rank2BB);
@@ -118,11 +127,9 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
     const Bitboard pinned       = pos.blockers_for_king(Us);
     const Square   ksq          = pos.square<KING>(Us);
 
-    const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
-    const Bitboard pawnsNotOn7     = pos.pieces(Us, PAWN) & ~TRank7BB;
-    const Bitboard pushable        = ~pinned | file_bb(ksq);
-    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
-    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
+    const Bitboard pawnsOn7    = pos.pieces(Us, PAWN) & TRank7BB;
+    const Bitboard pawnsNotOn7 = pos.pieces(Us, PAWN) & ~TRank7BB;
+    const Bitboard pushable    = ~pinned | file_bb(ksq);
 
     // Single and double pawn pushes, no promotions
     if constexpr (Type != CAPTURES)
@@ -136,9 +143,18 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
             b2 &= target;
         }
 
-        moveList = splat_pawn_moves<Up>(moveList, b1);
-        moveList = splat_pawn_moves<Up + Up>(moveList, b2);
+        remaining = splat_pawn_moves<Up>(remaining, b1);
+        remaining = splat_pawn_moves<Up + Up>(remaining, b2);
     }
+
+    if constexpr (Type == ALL)
+    {
+        if (remaining <= 0)
+            return remaining;
+    }
+
+    const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
+    const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
 
     // Promotions and underpromotions
     if (pawnsOn7)
@@ -150,24 +166,29 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
         if constexpr (Type == EVASIONS)
             b3 &= target;
 
-        while (b1)
-            moveList = make_promotions<Type, UpRight, true>(moveList, pop_lsb(b1));
+        if constexpr (Type == ALL)
+            remaining -= 4 * (popcount(b1) + popcount(b2) + popcount(b3));
+        else
+        {
+            while (b1)
+                remaining = make_promotions<Type, UpRight, true>(remaining, pop_lsb(b1));
 
-        while (b2)
-            moveList = make_promotions<Type, UpLeft, true>(moveList, pop_lsb(b2));
+            while (b2)
+                remaining = make_promotions<Type, UpLeft, true>(remaining, pop_lsb(b2));
 
-        while (b3)
-            moveList = make_promotions<Type, Up, false>(moveList, pop_lsb(b3));
+            while (b3)
+                remaining = make_promotions<Type, Up, false>(remaining, pop_lsb(b3));
+        }
     }
 
     // Standard and en passant captures
-    if constexpr (Type == CAPTURES || Type == EVASIONS)
+    if constexpr (Type != QUIETS)
     {
         Bitboard b1 = shift(pawnsNotOn7 & canCaptureRight, UpRight) & enemies;
         Bitboard b2 = shift(pawnsNotOn7 & canCaptureLeft, UpLeft) & enemies;
 
-        moveList = splat_pawn_moves<UpRight>(moveList, b1);
-        moveList = splat_pawn_moves<UpLeft>(moveList, b2);
+        remaining = splat_pawn_moves<UpRight>(remaining, b1);
+        remaining = splat_pawn_moves<UpLeft>(remaining, b2);
 
         const Square epSq = pos.ep_square();
 
@@ -180,17 +201,22 @@ Move* generate_pawn_moves(const Position& pos, Move* moveList, Bitboard target) 
                   | (canCaptureLeft & shift(square_bb(epSq), -UpLeft)));
             assert(b1);
 
-            while (b1)
-                *moveList++ = Move::make<EN_PASSANT>(pop_lsb(b1), epSq);
+            if constexpr (Type == ALL)
+                remaining -= popcount(b1);
+            else
+            {
+                while (b1)
+                    *remaining++ = Move::make<EN_PASSANT>(pop_lsb(b1), epSq);
+            }
         }
     }
 
-    return moveList;
+    return remaining;
 }
 
 
-template<PieceType Pt>
-Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color us) {
+template<PieceType Pt, typename Output>
+Output generate_moves(const Position& pos, Output output, Bitboard target, Color us) {
 
     static_assert(Pt != KING && Pt != PAWN, "Unsupported piece type in generate_moves()");
 
@@ -203,7 +229,7 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
         Square   from = pop_lsb(bb);
         Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
 
-        moveList = splat_moves(moveList, from, b);
+        output = splat_moves(output, from, b);
     }
 
     if constexpr (Pt != KNIGHT)  // pinned knights cannot move
@@ -215,11 +241,44 @@ Move* generate_moves(const Position& pos, Move* moveList, Bitboard target, Color
             Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
             b &= Attacks::line_bb(ksq, from);
 
-            moveList = splat_moves(moveList, from, b);
+            output = splat_moves(output, from, b);
         }
     }
 
+    return output;
+}
+
+inline Move* add_castle(Move* moveList, Square ksq, Square rookSquare) {
+    *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
     return moveList;
+}
+
+inline int add_castle(int remaining, Square, Square) { return remaining - 1; }
+
+template<bool Castling, typename Output>
+Output generate_king_moves(const Position& pos, Output output, Bitboard target, Color us) {
+    const Square ksq = pos.square<KING>(us);
+    Bitboard     b   = Attacks::attacks_bb(KING, ksq) & target;
+    if (b)
+        output = splat_moves(output, ksq, b & ~pos.threats_by(ALL_PIECES));
+
+    if (Castling && pos.can_castle(us & ANY_CASTLING))
+    {
+        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
+        {
+            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
+                continue;
+
+            Square rookSquare = pos.castling_rook_square(cr);
+            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
+
+            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
+                && !(pos.blockers_for_king(us) & rookSquare))
+                output = add_castle(output, ksq, rookSquare);
+        }
+    }
+
+    return output;
 }
 
 }  // namespace
@@ -258,27 +317,7 @@ Move* generate(const Position& pos, Move* moveList) {
     if constexpr (Type == EVASIONS)
         target = ~pos.pieces(us);
 
-    Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
-    if (b)
-        moveList = splat_moves(moveList, ksq, b & ~pos.threats_by(ALL_PIECES));
-
-    if (Type == QUIETS && pos.can_castle(us & ANY_CASTLING))
-    {
-        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
-        {
-            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
-                continue;
-
-            Square rookSquare = pos.castling_rook_square(cr);
-            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
-
-            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
-                && !(pos.blockers_for_king(us) & rookSquare))
-                *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
-        }
-    }
-
-    return moveList;
+    return generate_king_moves<Type == QUIETS>(pos, moveList, target, us);
 }
 
 // Explicit template instantiations
@@ -292,6 +331,37 @@ template<>
 Move* generate<ALL>(const Position& pos, Move* moveList) {
     return pos.checkers() ? generate<EVASIONS>(pos, moveList)
                           : generate<QUIETS>(pos, generate<CAPTURES>(pos, moveList));
+}
+
+int count_legal_moves(const Position& pos, int limit) {
+    assert(!pos.checkers() && limit > 0);
+
+    const Color    us     = pos.side_to_move();
+    const Bitboard target = ~pos.pieces(us);
+    int            remaining = limit;
+    remaining = us == WHITE ? generate_pawn_moves<WHITE, ALL>(pos, remaining, target)
+                            : generate_pawn_moves<BLACK, ALL>(pos, remaining, target);
+    if (remaining <= 0)
+        return limit;
+
+    remaining = generate_moves<KNIGHT>(pos, remaining, target, us);
+    if (remaining <= 0)
+        return limit;
+
+    remaining = generate_moves<BISHOP>(pos, remaining, target, us);
+    if (remaining <= 0)
+        return limit;
+
+    remaining = generate_moves<ROOK>(pos, remaining, target, us);
+    if (remaining <= 0)
+        return limit;
+
+    remaining = generate_moves<QUEEN>(pos, remaining, target, us);
+    if (remaining <= 0)
+        return limit;
+
+    remaining = generate_king_moves<true>(pos, remaining, target, us);
+    return limit - std::max(remaining, 0);
 }
 
 }  // namespace Stockfish
