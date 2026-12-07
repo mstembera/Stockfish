@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cassert>
 #include <initializer_list>
+#include <type_traits>
 
 #include "attacks.h"
 #include "bitboard.h"
@@ -115,6 +116,9 @@ Move* make_promotions(Move* moveList, [[maybe_unused]] Square to) {
 template<Color Us, GenType Type, typename Output>
 Output generate_pawn_moves(const Position& pos, Output remaining, Bitboard target) {
 
+    static_assert((Type == ALL) == std::is_same_v<Output, int>,
+                  "Unsupported output type in generate_pawn_moves()");
+
     constexpr Color     Them     = ~Us;
     constexpr Bitboard  TRank7BB = (Us == WHITE ? Rank7BB : Rank2BB);
     constexpr Bitboard  TRank3BB = (Us == WHITE ? Rank3BB : Rank6BB);
@@ -123,11 +127,9 @@ Output generate_pawn_moves(const Position& pos, Output remaining, Bitboard targe
     constexpr Direction UpLeft   = (Us == WHITE ? NORTH_WEST : SOUTH_EAST);
 
     const Bitboard emptySquares = ~pos.pieces();
-    const Bitboard enemies      = Type == EVASIONS ? pos.checkers() : pos.pieces(Them);
     const Bitboard pinned       = pos.blockers_for_king(Us);
     const Square   ksq          = pos.square<KING>(Us);
 
-    const Bitboard pawnsOn7    = pos.pieces(Us, PAWN) & TRank7BB;
     const Bitboard pawnsNotOn7 = pos.pieces(Us, PAWN) & ~TRank7BB;
     const Bitboard pushable    = ~pinned | file_bb(ksq);
 
@@ -143,16 +145,21 @@ Output generate_pawn_moves(const Position& pos, Output remaining, Bitboard targe
             b2 &= target;
         }
 
-        remaining = splat_pawn_moves<Up>(remaining, b1);
-        remaining = splat_pawn_moves<Up + Up>(remaining, b2);
+        if constexpr (Type == ALL)
+        {
+            remaining -= popcount(b1 | b2);  // b1 and b2 are disjoint
+            if (remaining <= 0)
+                return remaining;
+        }
+        else
+        {
+            remaining = splat_pawn_moves<Up>(remaining, b1);
+            remaining = splat_pawn_moves<Up + Up>(remaining, b2);
+        }
     }
 
-    if constexpr (Type == ALL)
-    {
-        if (remaining <= 0)
-            return remaining;
-    }
-
+    const Bitboard enemies         = Type == EVASIONS ? pos.checkers() : pos.pieces(Them);
+    const Bitboard pawnsOn7        = pos.pieces(Us, PAWN) & TRank7BB;
     const Bitboard canCaptureLeft  = ~pinned | Attacks::antidiag_mask_bb(ksq);
     const Bitboard canCaptureRight = ~pinned | Attacks::diag_mask_bb(ksq);
 
@@ -167,7 +174,11 @@ Output generate_pawn_moves(const Position& pos, Output remaining, Bitboard targe
             b3 &= target;
 
         if constexpr (Type == ALL)
+        {
             remaining -= 4 * (popcount(b1) + popcount(b2) + popcount(b3));
+            if (remaining <= 0)
+                return remaining;
+        }
         else
         {
             while (b1)
@@ -230,6 +241,9 @@ Output generate_moves(const Position& pos, Output output, Bitboard target, Color
         Bitboard b    = Attacks::attacks_bb(Pt, from, pos.pieces()) & target;
 
         output = splat_moves(output, from, b);
+        if constexpr (std::is_same_v<Output, int>)
+            if (output <= 0)
+                return output;
     }
 
     if constexpr (Pt != KNIGHT)  // pinned knights cannot move
@@ -242,18 +256,14 @@ Output generate_moves(const Position& pos, Output output, Bitboard target, Color
             b &= Attacks::line_bb(ksq, from);
 
             output = splat_moves(output, from, b);
+            if constexpr (std::is_same_v<Output, int>)
+                if (output <= 0)
+                    return output;
         }
     }
 
     return output;
 }
-
-inline Move* add_castle(Move* moveList, Square ksq, Square rookSquare) {
-    *moveList++ = Move::make<CASTLING>(ksq, rookSquare);
-    return moveList;
-}
-
-inline int add_castle(int remaining, Square, Square) { return remaining - 1; }
 
 template<bool Castling, typename Output>
 Output generate_king_moves(const Position& pos, Output output, Bitboard target, Color us) {
@@ -262,19 +272,31 @@ Output generate_king_moves(const Position& pos, Output output, Bitboard target, 
     if (b)
         output = splat_moves(output, ksq, b & ~pos.threats_by(ALL_PIECES));
 
-    if (Castling && pos.can_castle(us & ANY_CASTLING))
+    if constexpr (Castling)
     {
-        for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
+        if constexpr (std::is_same_v<Output, int>)
+            if (output <= 0)
+                return output;
+
+        if (pos.can_castle(us & ANY_CASTLING))
         {
-            if (!pos.can_castle(cr) || pos.castling_impeded(cr))
-                continue;
+            for (CastlingRights cr : {us & KING_SIDE, us & QUEEN_SIDE})
+            {
+                if (!pos.can_castle(cr) || pos.castling_impeded(cr))
+                    continue;
 
-            Square rookSquare = pos.castling_rook_square(cr);
-            Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
+                Square rookSquare = pos.castling_rook_square(cr);
+                Square to         = relative_square(us, rookSquare > ksq ? SQ_G1 : SQ_C1);
 
-            if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
-                && !(pos.blockers_for_king(us) & rookSquare))
-                output = add_castle(output, ksq, rookSquare);
+                if (!(Attacks::between_bb(ksq, to) & pos.threats_by(ALL_PIECES))
+                    && !(pos.blockers_for_king(us) & rookSquare))
+                {
+                    if constexpr (std::is_same_v<Output, int>)
+                        --output;
+                    else
+                        *output++ = Move::make<CASTLING>(ksq, rookSquare);
+                }
+            }
         }
     }
 
@@ -336,31 +358,21 @@ Move* generate<ALL>(const Position& pos, Move* moveList) {
 int count_legal_moves(const Position& pos, int limit) {
     assert(!pos.checkers() && limit > 0);
 
-    const Color    us     = pos.side_to_move();
-    const Bitboard target = ~pos.pieces(us);
-    int            remaining = limit;
-    remaining = us == WHITE ? generate_pawn_moves<WHITE, ALL>(pos, remaining, target)
-                            : generate_pawn_moves<BLACK, ALL>(pos, remaining, target);
-    if (remaining <= 0)
-        return limit;
+    const Color    us        = pos.side_to_move();
+    const Bitboard target    = ~pos.pieces(us);
+    int            remaining = us == WHITE ? generate_pawn_moves<WHITE, ALL>(pos, limit, target)
+                                           : generate_pawn_moves<BLACK, ALL>(pos, limit, target);
+    if (remaining > 0)
+        remaining = generate_moves<QUEEN>(pos, remaining, target, us);
+    if (remaining > 0)
+        remaining = generate_moves<ROOK>(pos, remaining, target, us);
+    if (remaining > 0)
+        remaining = generate_moves<BISHOP>(pos, remaining, target, us);
+    if (remaining > 0)
+        remaining = generate_moves<KNIGHT>(pos, remaining, target, us);
+    if (remaining > 0)
+        remaining = generate_king_moves<true>(pos, remaining, target, us);
 
-    remaining = generate_moves<KNIGHT>(pos, remaining, target, us);
-    if (remaining <= 0)
-        return limit;
-
-    remaining = generate_moves<BISHOP>(pos, remaining, target, us);
-    if (remaining <= 0)
-        return limit;
-
-    remaining = generate_moves<ROOK>(pos, remaining, target, us);
-    if (remaining <= 0)
-        return limit;
-
-    remaining = generate_moves<QUEEN>(pos, remaining, target, us);
-    if (remaining <= 0)
-        return limit;
-
-    remaining = generate_king_moves<true>(pos, remaining, target, us);
     return limit - std::max(remaining, 0);
 }
 

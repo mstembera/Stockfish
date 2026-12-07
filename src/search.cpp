@@ -1738,6 +1738,10 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         selDepth = ss->ply + 1;
 
     // Step 2. Check for an immediate draw or maximum ply reached
+    // Stand pat requires at least one legal move.
+    if (!ss->inCheck && !count_legal_moves(pos, 1))
+        return VALUE_DRAW;
+
     if (pos.is_draw(ss->ply) || ss->ply >= MAX_PLY)
         return (ss->ply >= MAX_PLY && !ss->inCheck) ? evaluate(pos) : VALUE_DRAW;
 
@@ -1892,23 +1896,11 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         }
     }
 
-    // Step 9. Check for mate and stalemate
-    // All legal moves have been searched. A special case: if we are
-    // in check and no legal moves were found, it is checkmate.
-    if (!moveCount)
+    // Step 9. Check for mate
+    if (ss->inCheck && !moveCount)
     {
-        if (ss->inCheck)  // Checkmate!
-        {
-            assert(!MoveList<ALL>(pos).size());
-            return mated_in(ss->ply);  // Plies to mate from the root
-        }
-
-        // Only check for stalemate under specific conditions
-        Color us = pos.side_to_move();
-        if (!(pawn_single_push_bb(us, pos.pieces(us, PAWN)) & ~pos.pieces())
-            && !pos.non_pawn_material(us) && type_of(pos.captured_piece()) >= KNIGHT
-            && !MoveList<ALL>(pos).size())
-            bestValue = VALUE_DRAW;
+        assert(!MoveList<ALL>(pos).size());
+        return mated_in(ss->ply);  // Plies to mate from the root
     }
 
     if (!is_decisive(bestValue) && bestValue > beta)

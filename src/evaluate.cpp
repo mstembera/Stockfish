@@ -81,6 +81,9 @@ std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network) {
     if (pos.checkers())
         return "Final evaluation: none (in check)";
 
+    if (!count_legal_moves(pos, 1))
+        return "Final evaluation: 0.00 (stalemate)";
+
     auto accumulators = std::make_unique<Eval::NNUE::AccumulatorStack>();
     auto caches       = std::make_unique<Eval::NNUE::AccumulatorCaches>(network);
 
