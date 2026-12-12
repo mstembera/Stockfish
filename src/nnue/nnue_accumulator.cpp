@@ -39,6 +39,10 @@ using namespace SIMD;
 
 namespace {
 
+void update_recapture(const FeatureTransformer& ft, Square whiteKsq, Square blackKsq,
+                      int whiteBlock, int blackBlock, const AccumulatorState& from,
+                      const AccumulatorState& middle, AccumulatorState& to);
+
 template<bool Forward>
 void update_accumulator_incremental(Color                     perspective,
                                     const FeatureTransformer& featureTransformer,
@@ -226,8 +230,25 @@ void AccumulatorStack::forward_update_incremental_both(const Position&          
                                              accumulators[next], accumulators[next - 1]);
 
     for (usize next = shared_begin + 1; next < size; ++next)
+    {
+        if (next + 1 < size)
+        {
+            const DirtyPiece& first  = accumulators[next].dirtyPiece;
+            const DirtyPiece& second = accumulators[next + 1].dirtyPiece;
+            if (first.to != SQ_NONE && first.remove_sq == first.to && second.to == first.to
+                && second.remove_sq == first.to)
+            {
+                // Leave the intermediate state uncomputed until a sibling needs it.
+                update_recapture(featureTransformer, white_ksq, black_ksq, whiteBlock, blackBlock,
+                                 accumulators[next - 1], accumulators[next], accumulators[next + 1]);
+                ++next;
+                continue;
+            }
+        }
+
         update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
                                             blackBlock, accumulators[next], accumulators[next - 1]);
+    }
 
     assert(latest().computed[WHITE]);
     assert(latest().computed[BLACK]);
@@ -606,7 +627,7 @@ void apply_combined(Color                              perspective,
                     const ThreatFeatureSet::IndexList& thrRemoved,
                     const WeightType*                  psqWeights) {
 
-    static_assert(RemovedCount == 1 || RemovedCount == 2);
+    static_assert(RemovedCount >= 1 && RemovedCount <= 3);
     static_assert(AddedCount == 1 || AddedCount == 2);
 
     const auto& fromAcc = from.accumulation[perspective];
@@ -627,6 +648,56 @@ void apply_combined(Color                              perspective,
                                       featureTransformer, psqWeights);
 
         store_tile(j, toAcc.data(), acc);
+    }
+}
+
+void update_recapture(const FeatureTransformer& ft, Square whiteKsq, Square blackKsq,
+                      int whiteBlock, int blackBlock, const AccumulatorState& from,
+                      const AccumulatorState& middle, AccumulatorState& to) {
+    const DirtyPiece& first  = middle.dirtyPiece;
+    const DirtyPiece& second = to.dirtyPiece;
+    assert(first.pc == second.remove_pc);
+    assert(from.computed[WHITE] && from.computed[BLACK]);
+    assert(!middle.computed[WHITE] && !middle.computed[BLACK]);
+    assert(!to.computed[WHITE] && !to.computed[BLACK]);
+
+    // At most 2 * 80 threats and three removed pawns' pairs, plus SIMD padding.
+    ThreatFeatureSet::IndexList removed[COLOR_NB], added[COLOR_NB];
+    const i8*                   weights = &ft.threatAndPpWeights[0];
+
+    // Ignore threats to or from the temporary occupant of the capture square.
+    const DirtyThreats* changes[] = {&middle.dirtyThreats, &to.dirtyThreats};
+    for (const DirtyThreats* change : changes)
+    {
+        DirtyThreats threats;
+        for (DirtyThreat t : change->list)
+            if ((t.pc_sq() != first.to || t.pc() != first.pc)
+                && (t.threatened_sq() != first.to || t.threatened_pc() != first.pc))
+                threats.list.push_back(t);
+
+        ThreatFeatureSet::append_changed_indices_both(whiteKsq, blackKsq, threats, removed[WHITE],
+                                                      added[WHITE], removed[BLACK], added[BLACK],
+                                                      weights, Dimensions);
+    }
+
+    DirtyPawnPairs pairs = middle.dirtyPawnPairs;
+    pairs.after[WHITE]   = to.dirtyPawnPairs.after[WHITE];
+    pairs.after[BLACK]   = to.dirtyPawnPairs.after[BLACK];
+    PairFeatureSet::append_changed_indices_both(whiteKsq, blackKsq, pairs, removed[WHITE],
+                                                added[WHITE], removed[BLACK], added[BLACK], weights,
+                                                Dimensions);
+
+    for (Color c : {WHITE, BLACK})
+    {
+        const Square             ksq = c == WHITE ? whiteKsq : blackKsq;
+        PSQFeatureSet::IndexList psqRemoved, psqAdded;
+        psqRemoved.push_back(PSQFeatureSet::make_index(c, first.from, first.pc, ksq));
+        psqRemoved.push_back(PSQFeatureSet::make_index(c, first.to, first.remove_pc, ksq));
+        psqRemoved.push_back(PSQFeatureSet::make_index(c, second.from, second.pc, ksq));
+        psqAdded.push_back(PSQFeatureSet::make_index(c, second.to, second.pc, ksq));
+        apply_combined<3, 1>(c, ft, from, to, psqAdded, psqRemoved, added[c], removed[c],
+                             ft.psq_weights(c == WHITE ? whiteBlock : blackBlock));
+        to.computed[c] = true;
     }
 }
 
