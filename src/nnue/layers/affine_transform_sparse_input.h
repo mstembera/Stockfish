@@ -208,42 +208,35 @@ class AffineTransformSparseInput {
 
         for (IndexType k = NumAccums; k < NumRegs; ++k)
             acc[k] = vec_zero();
-        #if defined(USE_VNNI)
-        while (start < end - 2)
-        {
-            const isize   i0  = *start++;
-            const isize   i1  = *start++;
-            const isize   i2  = *start++;
-            const invec_t in0 = vec_load_32(input + i0 * sizeof(i32));
-            const invec_t in1 = vec_load_32(input + i1 * sizeof(i32));
-            const invec_t in2 = vec_load_32(input + i2 * sizeof(i32));
-            const auto    col0 =
-              reinterpret_cast<const invec_t*>(&weights_cp[i0 * OutputDimensions * ChunkSize]);
-            const auto col1 =
-              reinterpret_cast<const invec_t*>(&weights_cp[i1 * OutputDimensions * ChunkSize]);
-            const auto col2 =
-              reinterpret_cast<const invec_t*>(&weights_cp[i2 * OutputDimensions * ChunkSize]);
-            UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
-            {
-                vec_add_dpbusd_32(acc[k], in0, col0[k]);
-                vec_add_dpbusd_32(acc[k + NumAccums], in1, col1[k]);
-                vec_add_dpbusd_32(acc[k + 2 * NumAccums], in2, col2[k]);
-            }
-        }
 
-        for (IndexType k = 0; k < NumAccums; ++k)
-            acc[k] = vec_add_32(vec_add_32(acc[k], acc[k + NumAccums]), acc[k + 2 * NumAccums]);
-        #endif
-
-        while (start < end)
-        {
-            const isize   i  = *start++;
+        const auto accumulate = [&](isize i, IndexType offset) {
             const invec_t in = vec_load_32(input + i * sizeof(i32));
-            const auto    col =
+            const invec_t* col =
               reinterpret_cast<const invec_t*>(&weights_cp[i * OutputDimensions * ChunkSize]);
             UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
-                vec_add_dpbusd_32(acc[k], in, col[k]);
+                vec_add_dpbusd_32(acc[k + offset], in, col[k]);
+        };
+
+        #if defined(USE_VNNI)
+        while (end - start >= 3)
+        {
+            accumulate(*start++, 0);
+            accumulate(*start++, NumAccums);
+            accumulate(*start++, 2 * NumAccums);
         }
+
+        // Keep the last two dot products independent until the reduction.
+        if (start < end)
+            accumulate(*start++, 0);
+        if (start < end)
+            accumulate(*start, NumAccums);
+
+        for (IndexType k = 0; k < NumAccums; ++k)
+            acc[k] = vec_add_32(vec_add_32(acc[k], acc[k + 2 * NumAccums]), acc[k + NumAccums]);
+        #else
+        while (start < end)
+            accumulate(*start++, 0);
+        #endif
     #else
         static_assert(InputDimensions % 256 == 0);
 
