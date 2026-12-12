@@ -343,7 +343,10 @@ static_assert(MaxChunkSize == sizeof(vec_t), "MaxChunkSize must equal one vector
 
 [[maybe_unused]] static void m512_add_dpbusd_epi32(__m512i& acc, __m512i a, __m512i b) {
 
-    #if defined(USE_VNNI)
+    #if defined(USE_VNNI) && defined(__GNUC__) && !defined(__clang__)
+    // Avoid GCC accumulator copies while allowing a memory operand for weights.
+    asm("vpdpbusd {%2, %1, %0|%0, %1, %2}" : "+v"(acc) : "v"(a), "vm"(b));
+    #elif defined(USE_VNNI)
     acc = _mm512_dpbusd_epi32(acc, a, b);
     #else
     __m512i product0 = _mm512_maddubs_epi16(a, b);
