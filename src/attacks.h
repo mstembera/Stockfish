@@ -59,18 +59,20 @@ using RankAttackTable = std::array<std::array<u8, FILE_NB>, 64>;
 extern const DualMagicTable  DualMagics;
 extern const RankAttackTable RankAttacks;
 
-// We always compute [bishop, rook] attacks at once, then rely on
-// compiler's DCE and CSE to eliminate unneeded re-computations or extractions.
-//
+// Rank attacks use the six inner occupancy bits (edge blockers never change the attack set).
+sf_always_inline Bitboard rank_attacks_bb(Square s, Bitboard occupied) {
+    const int      shift = int(s) & 56;
+    const Bitboard occ6  = ((occupied >> shift) & 0x7e) >> 1;
+    return Bitboard(RankAttacks[occ6][file_of(s)]) << shift;
+}
+
+// Compute bishop and rook attacks together.
 // File, diagonal and antidiagonal attacks can use a byte reversal because all
-// squares reside in different bytes. Rank attacks instead use the six inner
-// occupancy bits (edge blockers never change the attack set).
+// squares reside in different bytes.
 sf_always_inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboard occupied) {
     const DualMagic& m = DualMagics[s];
 
-    const int      shift       = int(s) & 56;
-    const Bitboard occ6        = ((occupied >> shift) & 0x7e) >> 1;
-    const Bitboard rankAttacks = Bitboard(RankAttacks[occ6][file_of(s)]) << shift;
+    const Bitboard rankAttacks = rank_attacks_bb(s, occupied);
 
 #ifdef USE_AVX2
     // Byteswap within each 64-bit lane
@@ -126,6 +128,19 @@ sf_always_inline std::pair<Bitboard, Bitboard> both_attacks_bb(Square s, Bitboar
     };
 
     return {hyperbola(m.maskDiag) | hyperbola(m.maskAntidiag), hyperbola(m.maskFile) | rankAttacks};
+#endif
+}
+
+sf_always_inline Bitboard rook_attacks_bb(Square s, Bitboard occupied) {
+#ifdef USE_AVX2
+    // A single file needs no vector shuffles or lane extraction.
+    const DualMagic& m    = DualMagics[s];
+    const Bitboard   o    = occupied & m.maskFile;
+    const Bitboard   rr   = byteswap_bb(m.square);
+    const Bitboard   file = ((o - m.square) ^ byteswap_bb(byteswap_bb(o) - rr)) & m.maskFile;
+    return file | rank_attacks_bb(s, occupied);
+#else
+    return both_attacks_bb(s, occupied).second;
 #endif
 }
 
@@ -254,16 +269,16 @@ sf_always_inline Bitboard attacks_bb(PieceType pt, Square s, Bitboard occupied) 
 
     assert(pt != PAWN && is_ok(s));
 
-    [[maybe_unused]] const auto [bishop, rook] = both_attacks_bb(s, occupied);
-
     switch (pt)
     {
-    case BISHOP :
-        return bishop;
     case ROOK :
-        return rook;
-    case QUEEN :
+        return rook_attacks_bb(s, occupied);
+    case BISHOP :
+        return both_attacks_bb(s, occupied).first;
+    case QUEEN : {
+        const auto [bishop, rook] = both_attacks_bb(s, occupied);
         return bishop | rook;
+    }
     default :
         return PseudoAttacks[pt][s];
     }
