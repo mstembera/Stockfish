@@ -439,6 +439,19 @@ sf_always_inline Tile apply_feature_pair(Tile acc, const i8* data0, const i8* da
         const vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(data1) + k / 2);
         const vec_t lo = vec_maddubs_16(ones, vec_unpacklo_8(w0, w1));
         const vec_t hi = vec_maddubs_16(ones, vec_unpackhi_8(w0, w1));
+        #if defined(USE_AVX2) && defined(__GNUC__) && !defined(__clang__)
+        // Tie each result to its accumulator using +v to avoid GCC spills across iterations.
+        if constexpr (sign == +1)
+        {
+            asm("vpaddw {%1, %0, %0|%0, %0, %1}" : "+v"(acc[k]) : "v"(lo));
+            asm("vpaddw {%1, %0, %0|%0, %0, %1}" : "+v"(acc[k + 1]) : "v"(hi));
+        }
+        else
+        {
+            asm("vpsubw {%1, %0, %0|%0, %0, %1}" : "+v"(acc[k]) : "v"(lo));
+            asm("vpsubw {%1, %0, %0|%0, %0, %1}" : "+v"(acc[k + 1]) : "v"(hi));
+        }
+        #else
         if constexpr (sign == +1)
         {
             acc[k]     = vec_add_16(acc[k], lo);
@@ -449,6 +462,7 @@ sf_always_inline Tile apply_feature_pair(Tile acc, const i8* data0, const i8* da
             acc[k]     = vec_sub_16(acc[k], lo);
             acc[k + 1] = vec_sub_16(acc[k + 1], hi);
         }
+        #endif
     }
     return acc;
 }
