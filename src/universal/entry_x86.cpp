@@ -21,7 +21,7 @@
 
 #ifdef __APPLE__
     // We locate each arch's initializer pointer array at runtime via getsectiondata().
-    // Example name is "_i_sse41_popcnt", baseline build is just "_i_"
+    // Example name is "_i_ssse3", baseline build is just "_i_"
     #include <stdio.h>
     #include <mach-o/getsect.h>
     #include <sys/sysctl.h>
@@ -59,7 +59,7 @@ extern "C" const struct mach_header_64 _mh_execute_header;
 #endif
 
 DEFINE_BUILD(x86_64)
-DEFINE_BUILD(x86_64_sse41_popcnt)
+DEFINE_BUILD(x86_64_ssse3)
 DEFINE_BUILD(x86_64_avx2)
 DEFINE_BUILD(x86_64_bmi2)
 DEFINE_BUILD(x86_64_avxvnni)
@@ -74,6 +74,7 @@ static bool has_slow_bmi2() {
 }
 
 struct CpuFeatures {
+    bool ssse3;            // SSSE3
     bool sse41;            // SSE4.1
     bool popcnt;           // POPCNT
     bool avx2;             // AVX2
@@ -96,6 +97,7 @@ struct CpuFeatures {
 
 static CpuFeatures query_cpu_features() {
     return {
+      .ssse3           = (bool) __builtin_cpu_supports("ssse3"),
       .sse41           = (bool) __builtin_cpu_supports("sse4.1"),
       .popcnt          = (bool) __builtin_cpu_supports("popcnt"),
       .avx2            = (bool) __builtin_cpu_supports("avx2"),
@@ -119,11 +121,11 @@ static CpuFeatures query_cpu_features() {
 
 // Selects the most capable ISA variant supported by this CPU and OS
 static int dispatch(const CpuFeatures& f, int argc, char* argv[]) {
-    if (!f.sse41 || !f.popcnt)
+    if (!f.ssse3)
         return entry_x86_64(argc, argv);
 
-    if (!f.avx2)
-        return entry_x86_64_sse41_popcnt(argc, argv);
+    if (!f.sse41 || !f.popcnt || !f.avx2)
+        return entry_x86_64_ssse3(argc, argv);
 
     if (!f.bmi2 || has_slow_bmi2())
         return entry_x86_64_avx2(argc, argv);
