@@ -588,6 +588,10 @@ int UCIEngine::to_cp(Value v, const Position& pos) {
     return int(std::round(100 * int(v) / a));
 }
 
+Value UCIEngine::from_cp(int cp, const Position& pos) {
+    return Value(std::round(cp * win_rate_params(pos).a / 100));
+}
+
 std::string UCIEngine::wdl(Value v, const Position& pos) {
     std::stringstream ss;
 

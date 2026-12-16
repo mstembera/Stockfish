@@ -36,12 +36,17 @@
 namespace Stockfish {
 
 // Applies material and rule50 scaling to the raw NNUE eval
-static Value scale_evaluation(Value nnue, const Position& pos) {
+static Value scale_evaluation(Value nnue, const Position& pos, Value contempt) {
     int v = nnue;
 
     // Scale the evaluation by total material
     int material = 521 * pos.count<PAWN>() + pos.non_pawn_material();
     v += i64(material) * v / 90649;
+
+    // Taper contempt to half strength as pieces come off the board.
+    constexpr int FullMaterial = 4 * (KnightValue + BishopValue + RookValue) + 2 * QueenValue;
+    int phase = std::min(pos.non_pawn_material(), FullMaterial);
+    v += contempt * (FullMaterial + phase) / (2 * FullMaterial);
 
     // Damp down the evaluation linearly when shuffling
     v -= v * pos.rule50_count() / 189;
@@ -55,11 +60,12 @@ static Value scale_evaluation(Value nnue, const Position& pos) {
 Value Eval::evaluate(const Eval::NNUE::Network&     network,
                      const Position&                pos,
                      Eval::NNUE::AccumulatorStack&  accumulators,
-                     Eval::NNUE::AccumulatorCaches& caches) {
+                     Eval::NNUE::AccumulatorCaches& caches,
+                     Value                          contempt) {
 
     assert(!pos.checkers());
     Value nnue = network.evaluate(pos, accumulators, caches);
-    return scale_evaluation(nnue, pos);
+    return scale_evaluation(nnue, pos, contempt);
 }
 
 // Like evaluate(), but instead of returning a value, it returns
@@ -81,7 +87,7 @@ std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network) {
     ss << std::showpoint << std::showpos << std::fixed << std::setprecision(2) << std::setw(15);
 
     Value nnue = network.evaluate(pos, *accumulators, *caches);
-    Value s_v  = scale_evaluation(nnue, pos);  // requires stm perspective
+    Value s_v  = scale_evaluation(nnue, pos, 0);  // requires stm perspective
 
     ss << "NNUE evaluation          " << nnue << " (side to move, internal units)\n";
 

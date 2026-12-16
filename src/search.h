@@ -382,6 +382,7 @@ class Worker {
     Position  rootPos;
     RootMoves rootMoves;
     Depth     rootDepth;
+    Value     contempt = VALUE_ZERO;  // White's perspective
     bool      seekMate = false;
 
     PVMoves lastIterationIdxPV;

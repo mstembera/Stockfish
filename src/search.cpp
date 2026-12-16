@@ -200,6 +200,10 @@ void Search::Worker::start_searching() {
 
     accumulatorStack.reset();
 
+    contempt = options["Contempt"] * 3;  // Approx. 3 internal units per centipawn
+    if (rootPos.side_to_move() == BLACK)
+        contempt = -contempt;
+
     // Non-main threads go directly to iterative_deepening()
     if (!is_mainthread())
     {
@@ -1969,7 +1973,8 @@ TimePoint Search::Worker::elapsed() const {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
-    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
+    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable,
+                          pos.side_to_move() == WHITE ? contempt : -contempt);
 }
 
 namespace {
