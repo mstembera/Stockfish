@@ -104,8 +104,6 @@ struct MoveSorter {
     }
 };
 
-    #ifdef USE_AVX512ICL
-
 //           Original scored ExtMove array
 //                         |
 //               Load and deinterleave
@@ -169,8 +167,12 @@ void route_quiets(ExtMove* dst, int n, int limit) {
 
     __m512i         scores[4]{}, moves[4]{};
     alignas(64) int keys[64 + 16];
-    u64             selected = 0;
     int             count    = 0;
+    #ifdef USE_AVX512ICL
+    u64             selected = 0;
+    #else
+    __m256i         indices[4]{};
+    #endif
 
     const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
     const __m512i odd   = _mm512_slli_epi32(lanes, 1);
@@ -187,22 +189,50 @@ void route_quiets(ExtMove* dst, int n, int limit) {
         const __m512i v    = _mm512_permutex2var_epi32(lo, even, hi);
         const u16     keep = _mm512_mask_cmpge_epi32_mask(valid, v, _mm512_set1_epi32(limit));
         scores[i / 16]     = v;
-        selected |= u64(keep) << i;
 
         // The maximum possible quiet move score is 624000 thus every key fits
         // in the 32-bit range (64 * 624000 + 63 ~= 40M).
         const __m512i key = _mm512_sub_epi32(_mm512_slli_epi32(v, 6), index);
         _mm512_storeu_si512(keys + count, _mm512_maskz_compress_epi32(keep, key));
+    #ifdef USE_AVX512ICL
+        selected |= u64(keep) << i;
+    #else
+        // Expand global ranks into selected lanes, leaving the others in place.
+        const __m512i ranks = _mm512_add_epi32(lanes, _mm512_set1_epi32(count));
+        indices[i / 16] = _mm512_cvtepi32_epi16(_mm512_mask_expand_epi32(index, keep, ranks));
+    #endif
         count += popcount(keep);
     }
-    _mm512_storeu_si512(keys + count, _mm512_set1_epi32(std::numeric_limits<int>::min()));
+    const __m512i unused = _mm512_set1_epi32(std::numeric_limits<int>::min());
+    _mm512_storeu_si512(keys + count, unused);
 
     // Suffix: Compute destinations of the moves that have a score below limit
+    #ifdef USE_AVX512ICL
     __m512i source = _mm512_mask_expand_epi8(AllSquares, selected, AllSquares);
     UNROLLED_FOR (int i = 0; i < 6; ++i)
         source = _mm512_permutexvar_epi8(source, source);
+    #else
+    // Indices never increase, so five doublings suffice for the low half.
+    __m512i lowIndices  = _mm512_inserti64x4(_mm512_castsi256_si512(indices[0]), indices[1], 1);
+    __m512i highIndices = _mm512_inserti64x4(_mm512_castsi256_si512(indices[2]), indices[3], 1);
 
-    const __m512i unused    = _mm512_set1_epi32(std::numeric_limits<int>::min());
+    UNROLLED_FOR (int i = 0; i < 5; ++i)
+    {
+        if (n > 32)
+            highIndices = _mm512_permutex2var_epi16(lowIndices, highIndices, highIndices);
+        lowIndices = _mm512_permutexvar_epi16(lowIndices, lowIndices);
+    }
+    indices[0] = _mm512_castsi512_si256(lowIndices);
+    indices[1] = _mm512_extracti64x4_epi64(lowIndices, 1);
+    if (n > 32)
+    {
+        // One more doubling to resolve chains that end in the low half
+        highIndices = _mm512_permutex2var_epi16(lowIndices, highIndices, highIndices);
+        indices[2]  = _mm512_castsi512_si256(highIndices);
+        indices[3]  = _mm512_extracti64x4_epi64(highIndices, 1);
+    }
+    #endif
+
     const __m512i reverse   = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
     __m512i       sorted[4] = {unused, unused, unused, unused};
 
@@ -228,8 +258,12 @@ void route_quiets(ExtMove* dst, int n, int limit) {
     // Combine the prefix and suffix
     for (int i = 0; i < n; i += 16)
     {
+    #ifdef USE_AVX512ICL
         const __m512i suffix = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(source));
         source               = _mm512_shuffle_i32x4(source, source, _MM_SHUFFLE(0, 3, 2, 1));
+    #else
+        const __m512i suffix = _mm512_cvtepu16_epi32(indices[i / 16]);
+    #endif
         const __m512i prefix = sorted[i / 16];
         const __m512i slots = _mm512_mask_sub_epi32(suffix, _mm512_cmpgt_epi32_mask(prefix, unused),
                                                     _mm512_setzero_si512(), prefix);
@@ -248,8 +282,6 @@ void route_quiets(ExtMove* dst, int n, int limit) {
         MoveSorter{gather(scores), gather(moves)}.write_sorted(dst + i, std::min(16, n - i));
     }
 }
-
-    #endif  // USE_AVX512ICL
 
 #elif defined(__GNUC__) && (defined(USE_SSE2) || defined(USE_NEON))
 struct MoveSorter {
@@ -340,7 +372,7 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
         return;
     }
 
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX512
     if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
     {
         route_quiets(begin, int(end - begin), limit);
