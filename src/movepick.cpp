@@ -46,6 +46,8 @@ enum Stages : i8 {
 
 namespace {
 
+constexpr int EvasionCaptureBonus = 1 << 28;
+
 #ifdef USE_AVX512
 // Sorts up to 16 moves.
 struct MoveSorter {
@@ -89,8 +91,6 @@ struct MoveSorter {
     }
 };
 
-    #ifdef USE_AVX512ICL
-
 //           Original scored ExtMove array
 //                         |
 //               Load and deinterleave
@@ -108,7 +108,7 @@ struct MoveSorter {
 //          |                 |                       |
 //          |           Expand indices          Compress keys
 //          |                 |                       |
-//          |           Six parallel            Bitonic sort
+//          |             Parallel              Bitonic sort
 //          |           compositions             and merges
 //          |                 |                       |
 //          |           Suffix indices          Prefix indices
@@ -127,7 +127,7 @@ struct MoveSorter {
 
 template<int Length, int Step = Length / 2>
 sf_always_inline __m512i merge_quiet_keys(__m512i x) {
-    constexpr auto Shuffle = Step == 1 || Step == 4 ? _MM_PERM_CDAB : _MM_PERM_BADC;
+    constexpr _MM_PERM_ENUM Shuffle = Step == 1 || Step == 4 ? _MM_PERM_CDAB : _MM_PERM_BADC;
     constexpr u16  Maxima  = [] {
         u16 mask = 0;
         for (int i = 0; i < 16; ++i)
@@ -148,44 +148,80 @@ sf_always_inline __m512i merge_quiet_keys(__m512i x) {
 
 void route_quiets(ExtMove* dst, int n, int limit) {
     static_assert(sizeof(ExtMove) == 8);
-    // Warning: ensure ExtMove[0:15] is data and ExtMove[32:63] is value
-
     assert(1 < n && n <= 64);
 
     __m512i         scores[4]{}, moves[4]{};
     alignas(64) int keys[64 + 16];
-    u64             selected = 0;
     int             count    = 0;
+    #ifdef USE_AVX512ICL
+    u64             selected = 0;
+    #else
+    __m256i indices[4]{};
+    #endif
 
+    // ExtMove has move data in the low 32 bits and score in the high 32 bits.
     const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
-    const __m512i odd   = _mm512_slli_epi32(lanes, 1);
-    const __m512i even  = _mm512_add_epi32(odd, _mm512_set1_epi32(1));
+    const __m512i even  = _mm512_slli_epi32(lanes, 1);
+    const __m512i odd   = _mm512_add_epi32(even, _mm512_set1_epi32(1));
 
     for (int i = 0; i < n; i += 16)
     {
-        const u16     valid = 0xFFFFu >> std::max(0, i + 16 - n);
+        const __m512i index = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
+        const u16     valid = _mm512_cmplt_epi32_mask(index, _mm512_set1_epi32(n));
         const __m512i lo    = _mm512_maskz_loadu_epi64(u8(valid), dst + i);
         const __m512i hi =
-          n > i + 8 ? _mm512_maskz_loadu_epi64(valid >> 8, dst + i + 8) : _mm512_setzero_si512();
-        moves[i / 16]      = _mm512_permutex2var_epi32(lo, odd, hi);
-        const __m512i v    = _mm512_permutex2var_epi32(lo, even, hi);
+          _mm512_maskz_loadu_epi64(u8(_kshiftri_mask16(valid, 8)), dst + std::min(i + 8, n));
+        moves[i / 16]      = _mm512_permutex2var_epi32(lo, even, hi);
+        const __m512i v    = _mm512_permutex2var_epi32(lo, odd, hi);
         const u16     keep = _mm512_mask_cmpge_epi32_mask(valid, v, _mm512_set1_epi32(limit));
         scores[i / 16]     = v;
-        selected |= u64(keep) << i;
 
         // The maximum possible quiet move score is 624000 thus every key fits
         // in the 32-bit range (64 * 624000 + 63 ~= 40M).
-        const __m512i index = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
         const __m512i key   = _mm512_sub_epi32(_mm512_slli_epi32(v, 6), index);
         _mm512_storeu_si512(keys + count, _mm512_maskz_compress_epi32(keep, key));
+    #ifdef USE_AVX512ICL
+        selected |= u64(keep) << i;
+    #else
+        // Expand global ranks into selected lanes, leaving the others in place.
+        const __m512i ranks = _mm512_add_epi32(lanes, _mm512_set1_epi32(count));
+        indices[i / 16] = _mm512_cvtepi32_epi16(_mm512_mask_expand_epi32(index, keep, ranks));
+    #endif
         count += popcount(keep);
     }
+
+    if (!count)
+        return;
+
+    // The last compressed store can straddle two blocks without filling the second.
     _mm512_storeu_si512(keys + count, _mm512_set1_epi32(std::numeric_limits<int>::min()));
 
-    // Suffix: Compute destinations of the moves that have a score below limit
+    // Suffix: Follow displaced moves back to their sources. Each step doubles the reach.
+    #ifdef USE_AVX512ICL
     __m512i source = _mm512_mask_expand_epi8(AllSquares, selected, AllSquares);
     UNROLLED_FOR (int i = 0; i < 6; ++i)
         source = _mm512_permutexvar_epi8(source, source);
+    #else
+    // Indices never increase, so five doublings suffice for the low half.
+    __m512i lowIndices  = _mm512_inserti64x4(_mm512_castsi256_si512(indices[0]), indices[1], 1);
+    __m512i highIndices = _mm512_setzero_si512();
+    if (n > 32)
+    {
+        highIndices = _mm512_inserti64x4(_mm512_castsi256_si512(indices[2]), indices[3], 1);
+        UNROLLED_FOR (int i = 0; i < 5; ++i)
+        {
+            highIndices = _mm512_permutex2var_epi16(lowIndices, highIndices, highIndices);
+            lowIndices  = _mm512_permutexvar_epi16(lowIndices, lowIndices);
+        }
+        highIndices = _mm512_permutex2var_epi16(lowIndices, highIndices, highIndices);
+    }
+    else
+        UNROLLED_FOR (int i = 0; i < 5; ++i)
+            lowIndices = _mm512_permutexvar_epi16(lowIndices, lowIndices);
+
+    __m512i source = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi16_epi8(lowIndices)),
+                                        _mm512_cvtepi16_epi8(highIndices), 1);
+    #endif
 
     const __m512i unused    = _mm512_set1_epi32(std::numeric_limits<int>::min());
     const __m512i reverse   = _mm512_sub_epi32(_mm512_set1_epi32(15), lanes);
@@ -216,9 +252,9 @@ void route_quiets(ExtMove* dst, int n, int limit) {
         const __m512i suffix = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(source));
         source               = _mm512_shuffle_i32x4(source, source, _MM_SHUFFLE(0, 3, 2, 1));
         const __m512i prefix = sorted[i / 16];
-        const __m512i filled = _mm512_mask_sub_epi32(
+        // Permutes use only bits 0-4 of the negated key; bit 5 selects the table half.
+        const __m512i slots = _mm512_mask_sub_epi32(
           suffix, _mm512_cmpgt_epi32_mask(prefix, unused), _mm512_setzero_si512(), prefix);
-        const __m512i slots = _mm512_and_si512(filled, _mm512_set1_epi32(63));
 
         const auto gather = [&](const __m512i* table) {
             __m512i result = _mm512_permutex2var_epi32(table[0], slots, table[1]);
@@ -235,8 +271,6 @@ void route_quiets(ExtMove* dst, int n, int limit) {
     }
 }
 
-    #endif  // USE_AVX512ICL
-
 #elif defined(__GNUC__) && (defined(USE_SSE2) || defined(USE_NEON))
 struct MoveSorter {
     static constexpr int MAX_ELEMENTS = 32;
@@ -248,34 +282,26 @@ struct MoveSorter {
     #endif
     static constexpr int LANES = sizeof(Vec) / sizeof(int);
 
-    int     values[MAX_ELEMENTS];
+    int     keys[MAX_ELEMENTS];
     ExtMove moves[MAX_ELEMENTS];
 
     MoveSorter() {
-        for (int& v : values)
-            v = std::numeric_limits<int>::min();
+        for (int& key : keys)
+            key = std::numeric_limits<int>::min();
     }
 
     template<int N>
     void write_ranked(ExtMove* dst, int n) const {
         constexpr int CHUNKS = N / LANES;
-        Vec           vals[CHUNKS], index[CHUNKS];
-
-        for (int k = 0; k < CHUNKS; ++k)
-        {
-            std::memcpy(&vals[k], values + k * LANES, sizeof(Vec));
-            for (int l = 0; l < LANES; ++l)
-                index[k][l] = k * LANES + l;
-        }
+        Vec           chunks[CHUNKS];
+        std::memcpy(chunks, keys, sizeof(chunks));
 
         for (int i = 0; i < n; ++i)
         {
-            const int v     = values[i];
             Vec       above = {};
 
-            assert(v > std::numeric_limits<int>::min());
             for (int k = 0; k < CHUNKS; ++k)
-                above -= Vec(vals[k] > v + Vec(index[k] < i));
+                above -= Vec(chunks[k] > keys[i]);
 
             int rank = 0;
             for (int l = 0; l < LANES; ++l)
@@ -289,7 +315,7 @@ struct MoveSorter {
         assert(count <= MAX_ELEMENTS);
 
         if (count < MAX_ELEMENTS)
-            values[count] = std::numeric_limits<int>::min();
+            keys[count] = std::numeric_limits<int>::min();
 
         if (count <= 8)
             write_ranked<8>(dst, int(count));
@@ -309,7 +335,7 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     if (end - begin <= 1)
         return;
 
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX512
     if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
     {
         route_quiets(begin, int(end - begin), limit);
@@ -339,7 +365,10 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     {
         const bool keep = p->value >= limit;
 
-        sorter.values[count] = p->value;
+        // Shrink the evasion capture bonus to leave five bits for stable tie-breaking.
+        const int score =
+          p->value >= EvasionCaptureBonus ? p->value - EvasionCaptureBonus + (1 << 20) : p->value;
+        sorter.keys[count]  = score * MoveSorter::MAX_ELEMENTS - int(count);
         sorter.moves[count]  = *p;
 
         *p = p[(begin + count - p) & -isize(keep)];
@@ -489,7 +518,7 @@ ExtMove* MovePicker::generate_and_score() {
         else  // Type == EVASIONS
         {
             if (pos.capture_stage(m))
-                m.value = PieceValue[capturedPiece] + (1 << 28);
+                m.value = PieceValue[capturedPiece] + EvasionCaptureBonus;
             else
                 m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
         }
