@@ -1200,65 +1200,80 @@ void Position::undo_move(Move m) {
 
 #ifdef USE_AVX512ICL
 
+constexpr int TernaryOr = 0xFE;  // A | B | C
+
+// At most 16 incoming threats and 8 outgoing or discovered threats per mask,
+// so the low 128 bits are sufficient.
+inline __m128i compress_threats(u64 mask, __m512i v) {
+    return _mm512_castsi512_si128(_mm512_maskz_compress_epi8(mask, v));
+}
+
 template<bool PutPiece, bool Incoming>
 void write_multiple_dirties(
   __m512i squares, __m512i pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
     static_assert(sizeof(DirtyThreat) == 4);
 
     const int dt_count = popcount(br);
-    assert(dt_count <= 16);
+    assert(dt_count <= (Incoming ? 16 : 8));
 
     const DirtyThreat dt_template = Incoming ? DirtyThreat{NO_PIECE, pc, Square(0), s, PutPiece}
                                              : DirtyThreat{pc, NO_PIECE, s, Square(0), PutPiece};
 
-    const __m512i template_v = _mm512_set1_epi32(dt_template.raw());
-    auto*         write      = dts->list.make_space(dt_count);
+    DirtyThreat*  write          = dts->list.make_space(dt_count);
+    const __m128i threat_squares = compress_threats(br, squares);
+    const __m128i threat_pieces  = compress_threats(br, pieces);
 
-    // Extract the list of squares and upconvert to 32 bits. There are never more than 16
-    // incoming threats so this is sufficient.
-    __m512i threat_squares = _mm512_maskz_compress_epi8(br, squares);
-    threat_squares         = _mm512_cvtepi8_epi32(_mm512_castsi512_si128(threat_squares));
-
-    __m512i threat_pieces = _mm512_maskz_compress_epi8(br, pieces);
-    threat_pieces         = _mm512_cvtepi8_epi32(_mm512_castsi512_si128(threat_pieces));
-
-    // Shift the piece and square into place
-    threat_squares = _mm512_slli_epi32(threat_squares, Incoming ? DirtyThreat::PcSqOffset
-                                                                : DirtyThreat::ThreatenedSqOffset);
-    threat_pieces  = _mm512_slli_epi32(threat_pieces, Incoming ? DirtyThreat::PcOffset
-                                                               : DirtyThreat::ThreatenedPcOffset);
-
-    const __m512i dirties =
-      _mm512_ternarylogic_epi32(template_v, threat_squares, threat_pieces, 254 /* A | B | C */);
-    _mm512_storeu_si512(write, dirties);
+    // Upconvert to 32 bits and shift the piece and square into place.
+    if constexpr (Incoming)
+    {
+        const __m512i sq =
+          _mm512_slli_epi32(_mm512_cvtepu8_epi32(threat_squares), DirtyThreat::PcSqOffset);
+        const __m512i pcBits =
+          _mm512_slli_epi32(_mm512_cvtepu8_epi32(threat_pieces), DirtyThreat::PcOffset);
+        const __m512i dirties =
+          _mm512_ternarylogic_epi32(_mm512_set1_epi32(dt_template.raw()), sq, pcBits, TernaryOr);
+        _mm512_storeu_si512(write, dirties);
+    }
+    else
+    {
+        // At most eight outgoing threats, even for a queen.
+        const __m256i sq =
+          _mm256_slli_epi32(_mm256_cvtepu8_epi32(threat_squares), DirtyThreat::ThreatenedSqOffset);
+        const __m256i pcBits =
+          _mm256_slli_epi32(_mm256_cvtepu8_epi32(threat_pieces), DirtyThreat::ThreatenedPcOffset);
+        const __m256i dirties =
+          _mm256_ternarylogic_epi32(_mm256_set1_epi32(dt_template.raw()), sq, pcBits, TernaryOr);
+        _mm256_storeu_si256((__m256i*) write, dirties);
+    }
 }
 
 template<bool PutPiece>
 void write_slider_dirties(
   __m512i squares, __m512i pieces, u64 sliders, u64 victims, DirtyThreats* dts) {
     static_assert(sizeof(DirtyThreat) == 4);
+    assert(popcount(victims) == popcount(sliders));
+
+    if (!victims)
+        return;
 
     const int dt_count = popcount(victims);
-    assert(popcount(victims) == popcount(sliders) && dt_count <= 8);
+    assert(dt_count <= 8);
 
-    const auto compress = [](u64 m, __m512i v) {
-        return _mm256_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(m, v)));
-    };
+    // Match each slider with the victim on the opposite ray.
     const auto flip = [](__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); };
 
-    auto* write = dts->list.make_space(dt_count);
+    DirtyThreat* write = dts->list.make_space(dt_count);
 
-    auto p1  = compress(sliders, pieces);
-    auto sq1 = compress(sliders, squares);
-    auto p2  = compress(victims, flip(pieces));
-    auto sq2 = compress(victims, flip(squares));
+    static_assert(DirtyThreat::PcSqOffset == 0 && DirtyThreat::ThreatenedSqOffset == 8);
+    const __m128i sq1 = compress_threats(sliders, squares);
+    const __m128i sq2 = compress_threats(victims, flip(squares));
+    const __m256i sq  = _mm256_cvtepu16_epi32(_mm_unpacklo_epi8(sq1, sq2));
+    const __m256i p1  = _mm256_cvtepu8_epi32(compress_threats(sliders, pieces));
+    const __m256i p2  = _mm256_cvtepu8_epi32(compress_threats(victims, flip(pieces)));
 
-    p1  = _mm256_slli_epi32(p1, DirtyThreat::PcOffset);
-    sq1 = _mm256_slli_epi32(sq1, DirtyThreat::PcSqOffset);
-    p2  = _mm256_slli_epi32(p2, DirtyThreat::ThreatenedPcOffset);
-    sq2 = _mm256_slli_epi32(sq2, DirtyThreat::ThreatenedSqOffset);
-
-    auto dirties = _mm256_or_si256(_mm256_or_si256(p1, sq1), _mm256_or_si256(p2, sq2));
+    __m256i dirties =
+      _mm256_ternarylogic_epi32(sq, _mm256_slli_epi32(p1, DirtyThreat::PcOffset),
+                                _mm256_slli_epi32(p2, DirtyThreat::ThreatenedPcOffset), TernaryOr);
     if constexpr (!PutPiece)
         dirties = _mm256_or_si256(dirties, _mm256_set1_epi32(0x80000000));
     _mm256_storeu_si256((__m256i*) write, dirties);
@@ -1272,10 +1287,11 @@ void Position::update_piece_threats(Piece               pc,
                                     [[maybe_unused]] NoRaysContaining noRaysContaining) const {
     using namespace Geometry;
 
-    const auto squares = rayspace_permutation_for(s);
-    const auto pieces  = permute_board(squares, board);
-    const auto pbit    = convert_pieces_to_pbit(squares, pieces);
-    const u64  closest = find_closest(pbit);
+    static_assert(std::is_same_v<NoRaysContaining, std::nullptr_t>);
+    const __m512i squares = rayspace_permutation_for(s);
+    const __m512i pieces  = permute_board(squares, board);
+    const __m512i pbit    = convert_pieces_to_pbit(squares, pieces);
+    const u64     closest = find_closest(pbit);
 
     if (type_of(pc) != KING)
     {
@@ -1288,16 +1304,9 @@ void Position::update_piece_threats(Piece               pc,
 
     if constexpr (ComputeRay)
     {
-        const u64 closest2 = [&] {
-            if constexpr (std::is_same_v<NoRaysContaining, std::nullptr_t>)
-                return closest;
-            else
-                return closest & exclusion_mask(squares, noRaysContaining);
-        }();
-
-        const u64 victims     = ray_flip(closest2 & non_king(pbit) & 0xFEFEFEFEFEFEFEFE);
-        const u64 sliders     = find_sliders(pbit, closest2);
-        const u64 discoveries = ray_fill(victims) & ray_fill(sliders);
+        const u64 victims     = ray_flip(find_victims(pbit, closest));
+        const u64 sliders     = find_sliders(pbit, closest);
+        const u64 discoveries = find_discoveries(victims, sliders);
 
         write_slider_dirties<PutPiece>(squares, pieces, sliders & discoveries,
                                        victims & discoveries, dts);
@@ -1308,30 +1317,31 @@ void update_piece_threats_on_move(
   std::array<Piece, SQUARE_NB>& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
     using namespace Geometry;
 
-    __m512i    mb        = _mm512_loadu_si512(board.data());
-    const auto src_board = mb;
+    assert(board[to] == NO_PIECE);
 
-    mb = _mm512_mask_blend_epi8(square_bb(from), mb, _mm512_set1_epi8(NO_PIECE));
-    mb = _mm512_mask_blend_epi8(square_bb(to), mb, _mm512_set1_epi8(pc));
-    _mm512_storeu_si512(board.data(), mb);
-    const auto dst_board = mb;
+    // Destination rays exclude the focus square, so only the source needs clearing.
+    const __m512i src_board = _mm512_loadu_si512(board.data());
+    const __m512i dst_board = _mm512_mask_blend_epi8(square_bb(from), src_board,
+                                                    _mm512_set1_epi8(NO_PIECE));
+    _mm512_storeu_si512(board.data(), _mm512_mask_blend_epi8(square_bb(to), dst_board,
+                                                             _mm512_set1_epi8(pc)));
 
-    const auto src_squares     = rayspace_permutation_for(from);
-    const auto dst_squares     = rayspace_permutation_for(to);
-    const auto src_pieces      = permute_board(src_squares, src_board);
-    const auto dst_pieces      = permute_board(dst_squares, dst_board);
-    const auto src_pbit        = convert_pieces_to_pbit(src_squares, src_pieces);
-    const auto dst_pbit        = convert_pieces_to_pbit(dst_squares, dst_pieces);
-    const u64  src_closest     = find_closest(src_pbit);
-    const u64  dst_closest     = find_closest(dst_pbit);
-    const u64  src_closest2    = src_closest & exclusion_mask(src_squares, to);
-    const u64  dst_closest2    = dst_closest & exclusion_mask(dst_squares, from);
-    const u64  src_victims     = ray_flip(src_closest2 & non_king(src_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  dst_victims     = ray_flip(dst_closest2 & non_king(dst_pbit) & 0xFEFEFEFEFEFEFEFE);
-    const u64  src_sliders     = find_sliders(src_pbit, src_closest2);
-    const u64  dst_sliders     = find_sliders(dst_pbit, dst_closest2);
-    const u64  src_discoveries = ray_fill(src_victims) & ray_fill(src_sliders);
-    const u64  dst_discoveries = ray_fill(dst_victims) & ray_fill(dst_sliders);
+    const __m512i src_squares = rayspace_permutation_for(from);
+    const __m512i dst_squares = rayspace_permutation_for(to);
+    const __m512i src_pieces  = permute_board(src_squares, src_board);
+    const __m512i dst_pieces  = permute_board(dst_squares, dst_board);
+    const __m512i src_pbit    = convert_pieces_to_pbit(src_squares, src_pieces);
+    const __m512i dst_pbit    = convert_pieces_to_pbit(dst_squares, dst_pieces);
+
+    // The opposite endpoint is empty in each board, so neither can be a blocker.
+    const u64 src_closest     = find_closest(src_pbit);
+    const u64 dst_closest     = find_closest(dst_pbit);
+    const u64 src_victims     = ray_flip(find_victims(src_pbit, src_closest));
+    const u64 dst_victims     = ray_flip(find_victims(dst_pbit, dst_closest));
+    const u64 src_sliders     = find_sliders(src_pbit, src_closest);
+    const u64 dst_sliders     = find_sliders(dst_pbit, dst_closest);
+    const u64 src_discoveries = find_discoveries(src_victims, src_sliders);
+    const u64 dst_discoveries = find_discoveries(dst_victims, dst_sliders);
 
     if (type_of(pc) != KING)
     {
@@ -1356,16 +1366,14 @@ void update_piece_threats_on_mutate(
   std::array<Piece, SQUARE_NB>& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts) {
     using namespace Geometry;
 
-    __m512i    mb        = _mm512_loadu_si512(board.data());
-    const auto src_board = mb;
+    const __m512i src_board = _mm512_loadu_si512(board.data());
+    const __m512i dst_board = _mm512_mask_blend_epi8(square_bb(s), src_board, _mm512_set1_epi8(pc));
+    _mm512_storeu_si512(board.data(), dst_board);
 
-    mb = _mm512_mask_blend_epi8(square_bb(s), mb, _mm512_set1_epi8(pc));
-    _mm512_storeu_si512(board.data(), mb);
-
-    const auto squares = rayspace_permutation_for(s);
-    const auto pieces  = permute_board(squares, src_board);
-    const auto pbit    = convert_pieces_to_pbit(squares, pieces);
-    const u64  closest = find_closest(pbit);
+    const __m512i squares = rayspace_permutation_for(s);
+    const __m512i pieces  = permute_board(squares, src_board);
+    const __m512i pbit    = convert_pieces_to_pbit(squares, pieces);
+    const u64     closest = find_closest(pbit);
 
     const u64 old_outgoing = outgoing_threats(oldPc, pbit, closest);
     const u64 old_incoming = incoming_threats(oldPc, pbit, closest);

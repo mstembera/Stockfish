@@ -202,6 +202,9 @@ class Position {
     Key adjust_key50(Key k) const;
 
     // Data members
+#ifdef USE_AVX512ICL
+    alignas(64)
+#endif
     std::array<Piece, SQUARE_NB>        board;
     std::array<Bitboard, PIECE_TYPE_NB> byTypeBB;
     std::array<Bitboard, COLOR_NB>      byColorBB;
@@ -405,35 +408,33 @@ void update_piece_threats_on_move(
 #endif
 
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {
+    const Piece    pc     = board[from];
+    const Bitboard fromTo = from | to;
+
+#ifndef USE_AVX512ICL
+    if (dts)
+        update_piece_threats<false>(pc, from, dts, to);
+#endif
+
+    byTypeBB[ALL_PIECES] ^= fromTo;
+    byTypeBB[type_of(pc)] ^= fromTo;
+    byColorBB[color_of(pc)] ^= fromTo;
+
 #ifdef USE_AVX512ICL
     if (dts)
     {
-        Piece    pc     = board[from];
-        Bitboard fromTo = from | to;
-
-        byTypeBB[ALL_PIECES] ^= fromTo;
-        byTypeBB[type_of(pc)] ^= fromTo;
-        byColorBB[color_of(pc)] ^= fromTo;
-
         update_piece_threats_on_move(board, pc, from, to, dts);
         return;
     }
 #endif
 
-    Piece    pc     = board[from];
-    Bitboard fromTo = from | to;
-
-    if (dts)
-        update_piece_threats<false>(pc, from, dts, to);
-
-    byTypeBB[ALL_PIECES] ^= fromTo;
-    byTypeBB[type_of(pc)] ^= fromTo;
-    byColorBB[color_of(pc)] ^= fromTo;
     board[from] = NO_PIECE;
     board[to]   = pc;
 
+#ifndef USE_AVX512ICL
     if (dts)
         update_piece_threats<true>(pc, to, dts, from);
+#endif
 }
 
 #ifdef USE_AVX512ICL

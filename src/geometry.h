@@ -27,7 +27,8 @@
 namespace Stockfish {
 namespace Geometry {
 
-constexpr auto Permuations = []() constexpr {
+// Each ray starts with a knight jump followed by seven squares in distance order.
+alignas(64) constexpr auto Permutations = [] {
     constexpr std::array<std::tuple<i8, i8>, 64> offsets{{
       {2, -1},  {1, 0},   {2, 0},   {3, 0},   {4, 0},   {5, 0},   {6, 0},   {7, 0},    // N
       {2, 1},   {1, 1},   {2, 2},   {3, 3},   {4, 4},   {5, 5},   {6, 6},   {7, 7},    // NE
@@ -41,7 +42,6 @@ constexpr auto Permuations = []() constexpr {
 
     std::array<std::array<Square, SQUARE_NB>, SQUARE_NB> permutations{};
     for (Square focus = SQ_A1; focus <= SQ_H8; ++focus)
-    {
         for (int i = 0; i < 64; ++i)
         {
             const auto rank = static_cast<Rank>(rank_of(focus) + std::get<0>(offsets[i]));
@@ -49,7 +49,6 @@ constexpr auto Permuations = []() constexpr {
             permutations[focus][i] =
               (rank >= RANK_NB || file >= FILE_NB) ? SQ_NONE : make_square(file, rank);
         }
-    }
     return permutations;
 }();
 
@@ -69,30 +68,30 @@ constexpr PieceBit operator|(PieceBit a, PieceBit b) {
     return static_cast<PieceBit>(static_cast<u8>(a) | static_cast<u8>(b));
 }
 
-constexpr auto PieceToPieceBit = [] {
-    std::array<PieceBit, 16> lut{};
+alignas(16) constexpr auto PieceToPieceBit = [] {
+    std::array<PieceBit, PIECE_NB> lut{};
     lut[W_PAWN]   = PBIT_WHITE_PAWN;
     lut[B_PAWN]   = PBIT_BLACK_PAWN;
-    lut[W_KNIGHT] = PBIT_KNIGHT;
+    lut[W_KNIGHT] =
     lut[B_KNIGHT] = PBIT_KNIGHT;
-    lut[W_BISHOP] = PBIT_BISHOP;
+    lut[W_BISHOP] =
     lut[B_BISHOP] = PBIT_BISHOP;
-    lut[W_ROOK]   = PBIT_ROOK;
+    lut[W_ROOK]   =
     lut[B_ROOK]   = PBIT_ROOK;
-    lut[W_QUEEN]  = PBIT_QUEEN;
+    lut[W_QUEEN]  =
     lut[B_QUEEN]  = PBIT_QUEEN;
-    lut[W_KING]   = PBIT_KING;
+    lut[W_KING]   =
     lut[B_KING]   = PBIT_KING;
     return lut;
 }();
 
-constexpr auto IncomingThreatsMask = [] {
+alignas(64) constexpr auto IncomingThreatsMask = [] {
     // PBIT_KING removed due to no king threats
-    constexpr auto ORTH      = PBIT_QUEEN | PBIT_ROOK;
-    constexpr auto DIAG      = PBIT_QUEEN | PBIT_BISHOP;
-    constexpr auto ORTH_NEAR = PBIT_QUEEN | PBIT_ROOK;
-    constexpr auto WHTE_PAWN = PBIT_QUEEN | PBIT_BISHOP | PBIT_WHITE_PAWN;
-    constexpr auto BLCK_PAWN = PBIT_QUEEN | PBIT_BISHOP | PBIT_BLACK_PAWN;
+    constexpr PieceBit ORTH      = PBIT_QUEEN | PBIT_ROOK;
+    constexpr PieceBit DIAG      = PBIT_QUEEN | PBIT_BISHOP;
+    constexpr PieceBit ORTH_NEAR = PBIT_QUEEN | PBIT_ROOK;
+    constexpr PieceBit WHTE_PAWN = PBIT_QUEEN | PBIT_BISHOP | PBIT_WHITE_PAWN;
+    constexpr PieceBit BLCK_PAWN = PBIT_QUEEN | PBIT_BISHOP | PBIT_BLACK_PAWN;
 
     return std::array<PieceBit, 64>{
       PBIT_KNIGHT, ORTH_NEAR, ORTH, ORTH, ORTH, ORTH, ORTH, ORTH,  // N
@@ -107,26 +106,28 @@ constexpr auto IncomingThreatsMask = [] {
 }();
 
 constexpr auto OutgoingThreatsMask = [] {
-    std::array<u64, 16> mask{};
+    // Each byte holds distances 7 to 1, then the knight jump.
+    std::array<u64, PIECE_NB> mask{};
+    //                 NW       W        SW       S        SE       E        NE       N
     mask[W_PAWN]   = 0b00000010'00000000'00000000'00000000'00000000'00000000'00000010'00000000;
     mask[B_PAWN]   = 0b00000000'00000000'00000010'00000000'00000010'00000000'00000000'00000000;
-    mask[W_KNIGHT] = 0b00000001'00000001'00000001'00000001'00000001'00000001'00000001'00000001;
+    mask[W_KNIGHT] =
     mask[B_KNIGHT] = 0b00000001'00000001'00000001'00000001'00000001'00000001'00000001'00000001;
-    mask[W_BISHOP] = 0b11111110'00000000'11111110'00000000'11111110'00000000'11111110'00000000;
+    mask[W_BISHOP] =
     mask[B_BISHOP] = 0b11111110'00000000'11111110'00000000'11111110'00000000'11111110'00000000;
-    mask[W_ROOK]   = 0b00000000'11111110'00000000'11111110'00000000'11111110'00000000'11111110;
+    mask[W_ROOK]   =
     mask[B_ROOK]   = 0b00000000'11111110'00000000'11111110'00000000'11111110'00000000'11111110;
-    mask[W_QUEEN]  = 0b11111110'11111110'11111110'11111110'11111110'11111110'11111110'11111110;
+    mask[W_QUEEN]  =
     mask[B_QUEEN]  = 0b11111110'11111110'11111110'11111110'11111110'11111110'11111110'11111110;
-    mask[W_KING]   = 0;  // excluded
+    mask[W_KING]   =
     mask[B_KING]   = 0;  // excluded
     return mask;
 }();
 
-constexpr auto SliderMask = [] {
+alignas(64) constexpr auto SliderMask = [] {
     // PBIT_KING removed due to no king threats
-    constexpr auto ORTH = PBIT_QUEEN | PBIT_ROOK;
-    constexpr auto DIAG = PBIT_QUEEN | PBIT_BISHOP;
+    constexpr PieceBit ORTH = PBIT_QUEEN | PBIT_ROOK;
+    constexpr PieceBit DIAG = PBIT_QUEEN | PBIT_BISHOP;
 
     return std::array<PieceBit, 64>{
       PBIT_NONE, ORTH, ORTH, ORTH, ORTH, ORTH, ORTH, ORTH,  // N
@@ -142,55 +143,60 @@ constexpr auto SliderMask = [] {
 
 constexpr auto OutgoingInclusions = [] {
     // Indexed by attacker
-    std::array<PieceBit, 16> lut{};
-    lut[W_PAWN]   = PBIT_KNIGHT | PBIT_ROOK;
+    std::array<PieceBit, PIECE_NB> lut{};
+    lut[W_PAWN]   =
     lut[B_PAWN]   = PBIT_KNIGHT | PBIT_ROOK;
-    lut[W_KNIGHT] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    lut[W_KNIGHT] =
     lut[B_KNIGHT] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_BISHOP] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK;
+    lut[W_BISHOP] =
     lut[B_BISHOP] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK;
-    lut[W_ROOK]   = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK;
+    lut[W_ROOK]   =
     lut[B_ROOK]   = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK;
-    lut[W_QUEEN]  = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    lut[W_QUEEN]  =
     lut[B_QUEEN]  = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_KING]   = PBIT_NONE;
+    lut[W_KING]   =
     lut[B_KING]   = PBIT_NONE;
     return lut;
 }();
 
 constexpr auto IncomingInclusions = [] {
     // Indexed by victim
-    std::array<PieceBit, 16> lut{};
-    lut[W_PAWN]   = PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    std::array<PieceBit, PIECE_NB> lut{};
+    lut[W_PAWN]   =
     lut[B_PAWN]   = PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_KNIGHT] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    lut[W_KNIGHT] =
     lut[B_KNIGHT] = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_BISHOP] = PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    lut[W_BISHOP] =
     lut[B_BISHOP] = PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_ROOK]   = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
+    lut[W_ROOK]   =
     lut[B_ROOK]   = PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN;
-    lut[W_QUEEN]  = PBIT_KNIGHT | PBIT_QUEEN;
+    lut[W_QUEEN]  =
     lut[B_QUEEN]  = PBIT_KNIGHT | PBIT_QUEEN;
-    lut[W_KING]   = PBIT_NONE;
+    lut[W_KING]   =
     lut[B_KING]   = PBIT_NONE;
     return lut;
 }();
 
 #ifdef USE_AVX512ICL
 
-static u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
-static u64 non_king(__m512i v) {
-    return non_zero(_mm512_and_si512(v, _mm512_set1_epi8(~Geometry::PBIT_KING)));
+inline u64 find_victims(__m512i pbit, u64 closest) {
+    // Skip the knight slot at the start of each ray.
+    constexpr u64 mask = 0x0101010101010100ULL
+                       * (PBIT_PAWN | PBIT_KNIGHT | PBIT_BISHOP | PBIT_ROOK | PBIT_QUEEN);
+    return _mm512_test_epi8_mask(pbit, _mm512_set1_epi64(mask)) & closest;
 }
 
-static u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
-static u64 ray_fill(u64 br) {
-    br = (br + 0x7E7E7E7E7E7E7E7EULL) & 0x8080808080808080ULL;
-    return br - (br >> 7);
+inline u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
+
+inline u64 find_discoveries(u64 victims, u64 sliders) {
+    // Intersect the per-ray presence bits before expanding them.
+    constexpr u64 bias = 0x7E7E7E7E7E7E7E7EULL;
+    const u64 rays = (victims + bias) & (sliders + bias) & 0x8080808080808080ULL;
+    return rays - (rays >> 7);
 }
 
 inline __m512i rayspace_permutation_for(Square s) {
-    return _mm512_loadu_epi8(Permuations[s].data());
+    return _mm512_loadu_epi8(Permutations[s].data());
 }
 
 inline __m512i permute_board(__m512i squares, __m512i board) {
@@ -201,10 +207,6 @@ inline __m512i permute_board(__m512i squares, const std::array<Piece, SQUARE_NB>
     return permute_board(squares, _mm512_loadu_epi8(board.data()));
 }
 
-inline u64 exclusion_mask(__m512i squares, Square s) {
-    return _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(s));
-}
-
 inline __m512i convert_pieces_to_pbit(__m512i squares, __m512i pieces) {
     const u64 valid = _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(SQ_NONE));
     return _mm512_maskz_shuffle_epi8(
@@ -212,25 +214,25 @@ inline __m512i convert_pieces_to_pbit(__m512i squares, __m512i pieces) {
 }
 
 inline u64 find_closest(__m512i pbit) {
-    const u64 occupied = non_zero(pbit);
-    const u64 o        = occupied | 0x8181818181818181ULL;
-    return (o ^ (o - 0x0303030303030303ULL)) & occupied;
+    // In each byte, bit 7 stops the borrow and bit 0 preserves the knight slot.
+    const u64 occupied  = _mm512_test_epi8_mask(pbit, pbit);
+    const u64 sentinels = occupied | 0x8181818181818181ULL;
+    return occupied & ~(sentinels - 0x0303030303030303ULL);
 }
 
 inline u64 outgoing_threats(Piece pc, __m512i pbit, u64 closest) {
     return OutgoingThreatsMask[pc]
-         & non_zero(_mm512_and_si512(pbit, _mm512_set1_epi8(OutgoingInclusions[pc]))) & closest;
+         & _mm512_test_epi8_mask(pbit, _mm512_set1_epi8(OutgoingInclusions[pc])) & closest;
 }
 
 inline u64 incoming_threats(Piece pc, __m512i pbit, u64 closest) {
-    return non_zero(
-             _mm512_and_si512(_mm512_and_si512(pbit, _mm512_loadu_epi8(IncomingThreatsMask.data())),
-                              _mm512_set1_epi8(IncomingInclusions[pc])))
-         & closest;
+    const __m512i mask = _mm512_and_si512(_mm512_loadu_epi8(IncomingThreatsMask.data()),
+                                          _mm512_set1_epi8(IncomingInclusions[pc]));
+    return _mm512_test_epi8_mask(pbit, mask) & closest;
 }
 
 inline u64 find_sliders(__m512i pbit, u64 closest) {
-    return non_zero(_mm512_and_si512(pbit, _mm512_loadu_epi8(SliderMask.data()))) & closest;
+    return _mm512_test_epi8_mask(pbit, _mm512_loadu_epi8(SliderMask.data())) & closest;
 }
 
 #endif
