@@ -329,11 +329,12 @@ struct MoveSorter {
 // The order of moves smaller than the limit is left unspecified.
 void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
 
-    if (end - begin <= 1)
+    const isize moveCount = end - begin;
+    if (moveCount <= 1)
         return;
 
     // With two moves only the second can displace the first. Keep ties stable.
-    if (end - begin == 2)
+    if (moveCount == 2)
     {
         if (begin[1].value >= limit && begin[0] < begin[1])
             std::swap(begin[0], begin[1]);
@@ -341,9 +342,9 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     }
 
 #ifdef USE_AVX512ICL
-    if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
+    if (limit != std::numeric_limits<int>::min() && moveCount > 16 && moveCount <= 64)
     {
-        route_quiets(begin, int(end - begin), limit);
+        route_quiets(begin, int(moveCount), limit);
         return;
     }
 #endif
