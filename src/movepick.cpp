@@ -300,18 +300,37 @@ struct MoveSorter {
 };
 #endif
 
+void finish_partial_insertion_sort(ExtMove* begin,
+                                   ExtMove* sortedEnd,
+                                   ExtMove* p,
+                                   ExtMove* end,
+                                   int      limit) {
+    for (; p < end; ++p)
+        if (p->value >= limit)
+        {
+            ExtMove tmp = *p, *q;
+            *p          = *sortedEnd;
+            for (q = sortedEnd++; q != begin && *(q - 1) < tmp; --q)
+                *q = *(q - 1);
+            *q = tmp;
+        }
+}
 
 // Sort moves in descending order up to and including a given limit.
 // The order of moves smaller than the limit is left unspecified.
 void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
 
-    if (end - begin <= 1)
+    const isize moveCount = end - begin;
+    if (moveCount <= 1)
         return;
 
 #ifdef USE_AVX512ICL
-    if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
+    if (limit != std::numeric_limits<int>::min() && moveCount <= 64)
     {
-        route_quiets(begin, int(end - begin), limit);
+        if (moveCount <= 8)
+            finish_partial_insertion_sort(begin, begin, begin, end, limit);
+        else
+            route_quiets(begin, int(moveCount), limit);
         return;
     }
 #endif
@@ -348,15 +367,7 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     sortedEnd = begin + count;
 #endif
 
-    for (; p < end; ++p)
-        if (p->value >= limit)
-        {
-            ExtMove tmp = *p, *q;
-            *p          = *sortedEnd;
-            for (q = sortedEnd++; q != begin && *(q - 1) < tmp; --q)
-                *q = *(q - 1);
-            *q = tmp;
-        }
+    finish_partial_insertion_sort(begin, sortedEnd, p, end, limit);
 }
 
 }  // namespace
