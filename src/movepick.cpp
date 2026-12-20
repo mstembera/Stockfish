@@ -189,8 +189,10 @@ void route_quiets(ExtMove* dst, int n, int limit) {
         scores[i / 16]     = v;
         selected |= u64(keep) << i;
 
-        // The maximum possible quiet move score is 624000 thus every key fits
-        // in the 32-bit range (64 * 624000 + 63 ~= 40M).
+        // Packing the six-bit index must not overflow or produce INT_MIN.
+        // INT_MIN marks lanes with no move, so they sort after all real keys.
+        assert(_mm512_mask_cmple_epi32_mask(keep, v, _mm512_set1_epi32(-(1 << 24))) == 0
+               && _mm512_mask_cmpge_epi32_mask(keep, v, _mm512_set1_epi32(1 << 24)) == 0);
         const __m512i key = _mm512_sub_epi32(_mm512_slli_epi32(v, 6), index);
         _mm512_storeu_si512(keys + count, _mm512_maskz_compress_epi32(keep, key));
         count += popcount(keep);
@@ -341,7 +343,7 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     }
 
 #ifdef USE_AVX512ICL
-    if (limit != std::numeric_limits<int>::min() && end - begin <= 64)
+    if (end - begin <= 64)
     {
         route_quiets(begin, int(end - begin), limit);
         return;
@@ -532,7 +534,8 @@ ExtMove* MovePicker::generate_and_score() {
         else  // Type == EVASIONS
         {
             if (pos.capture_stage(m))
-                m.value = PieceValue[capturedPiece] + (1 << 28);
+                // Rank captures first without overflowing the packed sort key.
+                m.value = PieceValue[capturedPiece] + (1 << 20);
             else
                 m.value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
         }
