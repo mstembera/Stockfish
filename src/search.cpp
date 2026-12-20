@@ -33,6 +33,7 @@
 #include <string>
 #include <utility>
 
+#include "attacks.h"
 #include "bitboard.h"
 #include "evaluate.h"
 #include "history.h"
@@ -802,6 +803,8 @@ Value Search::Worker::search(
     constexpr bool rootNode = nodeType == Root;
     const bool     allNode  = !(PvNode || cutNode);
 
+    ss->refutation = Move::none();
+
     // Dive into quiescence search when the depth reaches zero
     if (depth <= 0)
         return qsearch<PvNode ? PV : NonPV>(pos, ss, alpha, beta);
@@ -1186,7 +1189,8 @@ moves_loop:  // When in check, search starts here
 
     value = bestValue;
 
-    int moveCount = 0;
+    Bitboard refutationMask = 0;
+    int      moveCount      = 0;
 
     // Step 14. Loop through all legal moves until no moves remain
     // or a beta cutoff occurs.
@@ -1438,6 +1442,11 @@ moves_loop:  // When in check, search starts here
         // Apply the computed LMR
         if (depth >= 2 && moveCount > 1)
         {
+            // Increase LMR for quiet moves unrelated to a sibling's refutation
+            if (refutationMask && !capture && !givesCheck
+                && !((move.from_sq() | move.to_sq()) & refutationMask))
+                r += 512;
+
             // In general we want to cap the LMR depth search at newDepth, but when
             // reduction is negative, we allow this move a limited search extension
             // beyond the first move depth. To avoid search explosion, extensions
@@ -1512,6 +1521,16 @@ moves_loop:  // When in check, search starts here
         if (threads.stop.load(std::memory_order_relaxed))
             return VALUE_ZERO;
 
+        if (depth >= 2 && !capture && value <= alpha && (ss + 1)->refutation)
+        {
+            const Move      reply = (ss + 1)->refutation;
+            const Square    to    = reply.to_sq();
+            const PieceType pt    = type_of(pos.moved_piece(reply));
+            refutationMask = reply.from_sq() | to;
+            refutationMask |= pt == PAWN ? Attacks::attacks_bb(PAWN, to, ~us)
+                                         : Attacks::attacks_bb(pt, to, pos.pieces());
+        }
+
         if (rootNode)
         {
             RootMove& rm = *std::find(rootMoves.begin(), rootMoves.end(), move);
@@ -1566,6 +1585,9 @@ moves_loop:  // When in check, search starts here
                 }
                 else
                 {
+                    if (!excludedMove)
+                        ss->refutation = move;
+
                     // (*Scaler) Infrequent and small updates scale well
                     ss->cutoffCnt += (extension < 2) || PvNode;
                     break;  // Fail high
