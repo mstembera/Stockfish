@@ -342,7 +342,7 @@ void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
     }
 
 #ifdef USE_AVX512ICL
-    if (limit != std::numeric_limits<int>::min() && moveCount > 16 && moveCount <= 64)
+    if (limit != std::numeric_limits<int>::min() && moveCount > 8 && moveCount <= 64)
     {
         route_quiets(begin, int(moveCount), limit);
         return;
