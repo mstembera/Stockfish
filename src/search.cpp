@@ -948,6 +948,15 @@ Value Search::Worker::search(
         unadjustedStaticEval = eval = ss->staticEval;
     else
     {
+        // A quiet move rarely changes the evaluation much. If the parent's static eval
+        // is already well above beta for us, fail high without evaluating.
+        const Value parentEval = -(ss - 1)->staticEval;
+        if (!PvNode && !ttHit && depth <= 3 && parentEval >= beta + 100 * depth && !is_loss(beta)
+            && !priorCapture && !(ss - 1)->inCheck && (ss - 1)->currentMove.is_ok()
+            && (ss - 1)->currentMove.type_of() != PROMOTION
+            && !can_probe_tablebase(pos, depth, tbConfig))
+            return (702 * beta + 322 * parentEval) / 1024;
+
         // Never assume anything about values stored in TT
         unadjustedStaticEval = ttHit && is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
