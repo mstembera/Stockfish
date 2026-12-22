@@ -875,6 +875,7 @@ Value Search::Worker::search(
     // Step 1. Initialize node
     ss->inCheck   = pos.checkers();
     ss->moveCount = 0;
+    ss->altMove   = Move::none();
     ss->followPV =
       rootNode
       || ((ss - 1)->followPV && static_cast<usize>(ss->ply - 1) < lastIterationIdxPV.size()
@@ -1467,6 +1468,10 @@ moves_loop:  // When in check, search starts here
             else if (move == ttData.move)
                 r -= 1909;
 
+            // Decrease reduction for the move that refuted the ttMove's singularity
+            if (move == ss->altMove)
+                r -= 1024;
+
             if (capture)
                 ss->statScore =
                   (973 * int(PieceValue[pos.captured_piece()]) + 124 * *ss->captureEntry) / 128;
@@ -1624,6 +1629,11 @@ moves_loop:  // When in check, search starts here
                 {
                     // (*Scaler) Infrequent and small updates scale well
                     ss->cutoffCnt += (extension < 2) || PvNode;
+
+                    // Singular search shares our ss, so the outer node can use this
+                    if (excludedMove)
+                        ss->altMove = move;
+
                     break;  // Fail high
                 }
             }
