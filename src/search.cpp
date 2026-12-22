@@ -1412,6 +1412,9 @@ moves_loop:  // When in check, search starts here
                     update_correction_history(pos, ss, *this, 1098 * bonus / 1024);
                 }
 
+                ttWriter.write(posKey, value_to_tt(value, ss->ply), ss->ttPv, BOUND_LOWER,
+                               depth, move, unadjustedStaticEval, tt.generation());
+
                 return value;
             }
 
