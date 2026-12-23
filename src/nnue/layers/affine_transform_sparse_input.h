@@ -121,10 +121,16 @@ class AffineTransformSparseInput {
 #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
     #if defined(USE_AVX512)
         using invec_t  = __m512i;
+        #if defined(USE_VNNI) && defined(__GNUC__) && !defined(__clang__)
+        // Match the arithmetic lanes so GCC doesn't keep two views of each accumulator.
+        typedef u32 outvec_t __attribute__((vector_size(64), may_alias));
+        #define vec_add_dpbusd_32(acc, a, b) \
+            acc = outvec_t(_mm512_dpbusd_epi32(__m512i(acc), a, b))
+        #else
         using outvec_t = __m512i;
-        #define vec_add_32 _mm512_add_epi32
-        #define vec_set_32 _mm512_set1_epi32
         #define vec_add_dpbusd_32 SIMD::m512_add_dpbusd_epi32
+        #endif
+        #define vec_set_32 _mm512_set1_epi32
     #elif defined(USE_AVX2)
         using invec_t  = __m256i;
         using outvec_t = __m256i;
@@ -204,7 +210,7 @@ class AffineTransformSparseInput {
         const auto* end   = nnzInfo.nnz + nnzInfo.count;
 
         for (IndexType k = NumAccums; k < NumRegs; ++k)
-            acc[k] = vec_zero();
+            acc[k] = outvec_t(vec_zero());
         #if defined(USE_VNNI)
         while (start < end - 2)
         {
@@ -229,7 +235,9 @@ class AffineTransformSparseInput {
         }
 
         for (IndexType k = 0; k < NumAccums; ++k)
-            acc[k] = vec_add_32(vec_add_32(acc[k], acc[k + NumAccums]), acc[k + 2 * NumAccums]);
+            acc[k] = outvec_t(
+              _mm512_add_epi32(_mm512_add_epi32(__m512i(acc[k]), __m512i(acc[k + NumAccums])),
+                               __m512i(acc[k + 2 * NumAccums])));
         #endif
 
         while (start < end)
