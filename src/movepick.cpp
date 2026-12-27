@@ -327,15 +327,15 @@ struct MoveSorter {
 
 // Sort moves in descending order up to and including a given limit.
 // The order of moves smaller than the limit is left unspecified.
+// The sort has to be deterministic but not necessarily stable.
 void partial_insertion_sort(ExtMove* begin, ExtMove* end, int limit) {
 
     if (end - begin <= 1)
         return;
 
-    // With two moves only the second can displace the first. Keep ties stable.
     if (end - begin == 2)
     {
-        if (begin[1].value >= limit && begin[0] < begin[1])
+        if (begin[0] < begin[1])
             std::swap(begin[0], begin[1]);
         return;
     }
@@ -557,7 +557,6 @@ Move MovePicker::select(Pred filter) {
 // picking the move with the highest score from a list of generated moves.
 Move MovePicker::next_move() {
 
-    constexpr int goodQuietThreshold = -14000;
 dispatch:
     switch (stage)
     {
@@ -596,14 +595,14 @@ dispatch:
             cur    = endBadMoves;
             endCur = generate_and_score<QUIETS>();
 
-            partial_insertion_sort(cur, endCur, -3560 * depth);
+            partial_insertion_sort(cur, endCur, -4500 * depth - 1700);
 
             stage = GOOD_QUIET;
             [[fallthrough]];
 
         case GOOD_QUIET :
             if (Move move = select([&]() {
-                    if (cur->value > goodQuietThreshold)
+                    if (cur->value > -14000)
                         return true;
                     *endBadMoves++ = *cur;
                     return false;
