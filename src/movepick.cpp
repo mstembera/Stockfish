@@ -595,7 +595,7 @@ dispatch:
             cur    = endBadMoves;
             endCur = generate_and_score<QUIETS>();
 
-            partial_insertion_sort(cur, endCur, -4098 * depth + 3000);
+            partial_insertion_sort(cur, endCur, -2764 * depth - 3000);
 
             stage = GOOD_QUIET;
             [[fallthrough]];
